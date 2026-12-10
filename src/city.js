@@ -598,7 +598,11 @@ function surroundings(b, art, rng) {
 
 export function createCity(scene, art) {
   const rng = random(8051),
-    city = { blocks: [], parks: [], buckets: new Map() };
+    city = {
+      name: 'Port Sable', combat: true, start: START, garage: GARAGE, edge: EDGE,
+      blocks: [], parks: [], buckets: new Map(), district, streetName, roadRoute,
+      snapWaypoint: (p) => city.blocked(p.x, p.z, 0.25) ? roadAccess(p).q : p,
+    };
   const posts = new Map();
   const cellKey = (x, z) => `${Math.floor(x / STEP)},${Math.floor(z / STEP)}`;
   city.addBlock = (x, z, w, d, h) => {
@@ -613,7 +617,7 @@ export function createCity(scene, art) {
     if (!posts.has(key)) posts.set(key, []);
     posts.get(key).push({ x, z, radius });
   };
-  city.blocked = (x, z, r = 0.37, includePosts = true) => {
+  const isBlocked = (x, z, r, includePosts) => {
     if (Math.abs(x) > EDGE + ROAD + 1 - r || Math.abs(z) > EDGE + ROAD + 1 - r) return true;
     const key = cellKey(x, z),
       blocks = city.buckets.get(key);
@@ -622,13 +626,17 @@ export function createCity(scene, art) {
       includePosts && !!posts.get(key)?.some((p) => (x - p.x) ** 2 + (z - p.z) ** 2 < (p.radius + r) ** 2)
     );
   };
+  city.blocked = (x, z, r = 0.37) => isBlocked(x, z, r, true);
   city.sidewalk = (x, z) => Math.abs(x - grid(x)) > ROAD && Math.abs(z - grid(z)) > ROAD;
+  city.groundHeight = (x, z) => city.sidewalk(x, z) ? 0.138 : 0;
+  city.occludes = (x, y, z) => y <= city.groundHeight(x, z) ||
+    city.buckets.get(cellKey(x, z))?.some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && y <= b.h);
   city.sight = (a, b) => {
     const d = distance(a, b),
       steps = Math.ceil(d / 2);
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
-      if (city.blocked(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, 0.05, false)) return false;
+      if (isBlocked(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, 0.05, false)) return false;
     }
     return true;
   };

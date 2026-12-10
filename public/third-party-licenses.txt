@@ -1,3 +1,15 @@
+Tuen Mun 3D world, ground grid, atlas imagery and road names
+© The Government of the Hong Kong Special Administrative Region, Lands Department.
+Intellectual property rights in the source data belong to the Government and relevant organisations.
+Source: Common Spatial Data Infrastructure Portal, Lands Department.
+3D Visualisation Map (Tile-based models): https://portal.csdi.gov.hk/geoportal/?datasetId=landsd_rcd_1671677054006_62261
+Road Centreline: https://portal.csdi.gov.hk/geoportal/?datasetId=landsd_rcd_1637310758814_80061
+Terms of use: https://portal.csdi.gov.hk/csdi-webpage/doc/TNC
+
+3D Tiles Renderer — Apache License 2.0
+https://github.com/NASA-AMMOS/3DTilesRendererJS
+The full license is included in 3d-tiles-renderer-license.txt.
+
 Three.js — The MIT License
 Copyright © 2010-2026 three.js authors
 

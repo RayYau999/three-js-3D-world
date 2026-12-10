@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, distance } from './geometry.js';
-import { district, streetName, STREETS, ROAD, EDGE, GARAGE } from './city.js';
+import { STREETS, ROAD, EDGE } from './city.js';
 import { cars } from './models.js';
 
 const paths = {
@@ -36,6 +36,8 @@ const brand = `<div class="brand-line">${logo}<strong>AFTERDARK</strong></div>`;
 const get = (id) => document.getElementById(id);
 const meters = (d) => (d >= 1000 ? `${(d / 1000).toFixed(1)} KM` : `${Math.round(d)} M`);
 const cash = (n) => '$' + n.toLocaleString('en-US');
+const credit = '<a class="map-credit" href="https://portal.csdi.gov.hk/geoportal/?datasetId=landsd_rcd_1671677054006_62261" target="_blank" rel="noopener">© HKSAR Government · Lands Department / CSDI</a>';
+const escapeText = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 function fittedCanvas(canvas) {
   const w = canvas.clientWidth,
@@ -154,8 +156,10 @@ function basemap(city) {
 function mapPaint(canvas, game, full) {
   const { c, w, h } = fittedCanvas(canvas);
   if (!w || !h) return;
-  const scale = full ? Math.min((w - 24) / 484, (h - 18) / 482) : w / 229,
-    origin = full ? { x: -7, z: 0 } : game.pos;
+  const { atlas, edge } = game.city;
+  const extent = atlas ? 2 * edge + 20 : 484;
+  const scale = full ? Math.min((w - 24) / extent, (h - 18) / extent) : w / 229,
+    origin = full ? { x: atlas ? 0 : -7, z: 0 } : game.pos;
   const ox = w / 2 - origin.x * scale,
     oy = h * (full ? 0.5 : 0.59) - origin.z * scale;
   const point = (x, z) => [ox + x * scale, oy + z * scale];
@@ -164,7 +168,11 @@ function mapPaint(canvas, game, full) {
   c.save();
   c.translate(ox, oy);
   c.scale(scale, scale);
-  c.drawImage(basemap(game.city), -384, -384, 768, 768);
+  if (atlas) {
+    c.drawImage(atlas, -edge, -edge, edge*2, edge*2);
+    c.fillStyle = '#12232c42';
+    c.fillRect(-edge, -edge, edge*2, edge*2);
+  } else c.drawImage(basemap(game.city), -384, -384, 768, 768);
   c.strokeStyle = game.waypoint ? '#99dccb' : '#f3bb64';
   c.lineWidth = full ? 2.45 / scale : 2.6 / scale;
   c.lineJoin = 'round';
@@ -200,7 +208,7 @@ function mapPaint(canvas, game, full) {
     c.fillText(symbol, 0, 0.4);
     c.restore();
   };
-  marker(GARAGE, '#8dcfc0', 'G');
+  marker(game.city.garage, '#8dcfc0', 'G');
   marker(game.objective, '#f9be64', '•', !game.waypoint);
   if (game.waypoint) marker(game.waypoint, '#92ded0', '×', true);
   for (const car of game.vehicles) {
@@ -211,7 +219,7 @@ function mapPaint(canvas, game, full) {
     c.arc(x, y, 3.2, 0, Math.PI * 2);
     c.fill();
   }
-  if (full) {
+  if (full && !atlas) {
     c.fillStyle = '#d3d4c6';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
@@ -255,7 +263,7 @@ function mapPaint(canvas, game, full) {
     c.fillStyle = g;
     c.fillRect(0, 0, w, h);
   }
-  return (x, y) => ({ x: clamp((x - ox) / scale, -EDGE, EDGE), z: clamp((y - oy) / scale, -EDGE, EDGE) });
+  return (x, y) => ({ x: clamp((x - ox) / scale, -edge, edge), z: clamp((y - oy) / scale, -edge, edge) });
 }
 
 export class HUD {
@@ -268,15 +276,15 @@ export class HUD {
     this.menuReturn = '';
     this.noticeTimer = 0;
     this.root.innerHTML = `<div class="wash top-wash"></div><div class="wash bottom-wash"></div>
-      <header class="identity">${brand}<div class="brand-sub"><span>PORT SABLE</span><i></i> FREE ROAM</div></header>
+      <header class="identity">${brand}<div class="brand-sub"><span>${game.city.name.toUpperCase()}</span><i></i> FREE ROAM</div>${game.city.tiles ? credit : ''}</header>
       <div class="compass-hud"><canvas id="compass"></canvas><i></i></div>
       <section class="status glass-panel" aria-label="Player status"><div class="status-main"><span class="time">${icon('clock', 15)} <b id="time">20:48</b></span><i></i><span class="cash">${icon('wallet', 15)} <b id="cash">$1,250</b></span></div>
-        <div class="status-sub"><span class="vitals">${icon('heart', 12)}<b id="health">100</b></span><div class="heat"><span id="heat-label">HEAT</span><span id="stars">${Array.from({ length: 5 }, () => icon('star', 13)).join('')}</span></div></div></section>
+        <div class="status-sub"><span class="vitals">${icon('heart', 12)}<b id="health">100</b></span><div class="heat" ${game.city.tiles ? 'hidden' : ''}><span id="heat-label">HEAT</span><span id="stars">${Array.from({ length: 5 }, () => icon('star', 13)).join('')}</span></div></div></section>
       <section class="job-card"><div class="job-top"><span class="job-emblem">${icon('case', 13)}</span><strong>STREET JOB</strong><i></i><span id="job-num">01</span></div><h1 id="job-name">Night Courier</h1><p id="job-text"></p><div class="job-range"><b class="tiny-diamond"></b><span id="job-range"></span></div></section>
       <div id="destination" aria-hidden="true"><div class="dest-diamond">${icon('case', 15)}</div><span id="dest-dist"></span><i></i></div>
       <aside class="radar-block"><button id="radar-button" class="radar" data-action="map" title="Open city map (M)" aria-label="Open city map"><canvas id="radar"></canvas><span class="radar-n">N</span><span class="radar-key">M</span><span class="radar-corner"></span></button>
-      <div class="location">${icon('pin', 22)}<div><strong id="district">Old Quarter</strong><span id="street">Marlow Avenue</span></div></div></aside>
-      <div id="context" hidden></div><nav class="quick-bar" aria-label="Game shortcuts"><button data-action="help" title="Show all controls"><kbd id="move-key">WASD</kbd><span id="move-label">Drive</span></button><button data-action="interact"><kbd>F</kbd><span id="interact-label">Exit car</span></button><button id="attack-hint" data-action="touch-attack" hidden><kbd>J</kbd><span>Attack</span></button><button id="equip-hint" data-action="equip" hidden><kbd>Q</kbd><span>Equip</span></button><button data-action="map"><kbd>M</kbd><span>Map</span></button><button data-action="pause"><kbd>ESC</kbd><span>Pause</span></button></nav>
+      <div class="location">${icon('pin', 22)}<div><strong id="district"></strong><span id="street"></span></div></div></aside>
+      <div id="context" hidden></div><nav class="quick-bar" aria-label="Game shortcuts"><button data-action="help" title="Show all controls"><kbd id="move-key">WASD</kbd><span id="move-label">Drive</span></button><button data-action="interact"><kbd>F</kbd><span id="interact-label">Exit car</span></button><button id="attack-hint" data-action="touch-attack" hidden><kbd>J</kbd><span>${game.city.tiles ? 'Pulse' : 'Attack'}</span></button><button id="equip-hint" data-action="equip" hidden><kbd>Q</kbd><span>Equip</span></button><button data-action="map"><kbd>M</kbd><span>Map</span></button><button data-action="pause"><kbd>ESC</kbd><span>Pause</span></button></nav>
       <section id="telemetry" class="telemetry" aria-label="Vehicle telemetry">
         <div class="vehicle-name"><span id="vehicle-icon">${icon('car', 17)}</span><span id="vehicle-name">VESPER GT</span><small id="condition" title="Vehicle condition"></small></div>
         <div class="speed-line"><b id="speed">000</b><div class="speed-unit"><em id="gear">N</em><span id="unit">KM/H</span></div></div>
@@ -367,6 +375,13 @@ export class HUD {
       g.restart();
       return;
     }
+    if (action === 'switch-world') {
+      const url = new URL(location.href);
+      if (g.city.tiles) url.searchParams.set('world', 'port-sable');
+      else url.searchParams.delete('world');
+      location.assign(url);
+      return;
+    }
     if (action === 'clear-waypoint') {
       g.setWaypoint(null);
       this.renderMenu();
@@ -377,6 +392,7 @@ export class HUD {
     if (action === 'equip') g.action('KeyQ');
     if (action === 'touch-mode') g.action(g.car ? 'KeyC' : 'KeyQ');
     get('scene').focus({ preventScroll: true });
+    if (['interact', 'equip'].includes(action)) g.captureMouse?.();
     this.update(1, true);
   }
   open(mode) {
@@ -386,6 +402,7 @@ export class HUD {
     g.menu = mode;
     g.paused = true;
     g.keys.clear();
+    g.cancelPointer?.();
     this.root.inert = true;
     this.root.classList.add('behind-menu');
     this.overlay.hidden = false;
@@ -402,6 +419,7 @@ export class HUD {
     this.root.inert = false;
     this.root.classList.remove('behind-menu');
     get('scene').focus({ preventScroll: true });
+    g.captureMouse?.();
   }
   escape() {
     if (!this.game.menu) this.open('pause');
@@ -413,32 +431,33 @@ export class HUD {
       button = (action, ic, label, end = '') =>
         `<button data-action="${action}" class="menu-row">${icon(ic, 19)}<span>${label}</span><small>${end}</small></button>`;
     const closeAction = this.menuReturn ? 'back' : 'close';
+    const city = g.city, name = city.name.toUpperCase(), street = escapeText(city.streetName(g.pos));
     if (g.menu === 'pause') {
-      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-modal="true" aria-label="Pause menu"><div class="menu-brand">${brand}</div><div class="overline"><i></i> PORT SABLE &nbsp;/&nbsp; FREE ROAM</div><h2>Game paused<span>.</span></h2><p class="menu-caption">${district(g.pos)} <b>·</b> ${streetName(g.pos)}</p><button class="primary-row" data-action="close">${icon('play', 17)} Resume game ${icon('arrow', 18)}</button><div class="menu-rows">${button('map', 'map', 'City map', 'M')}${button('help', 'controls', 'Controls', '?')}${button('sound', g.sound.muted ? 'mute' : 'sound', 'Game audio', g.sound.muted ? 'OFF' : 'ON')}${button('radio', 'radio', 'Dusk FM · 98.6', g.sound.radio ? 'ON' : 'OFF')}${button('restart', 'garage', 'Return to garage', '↗')}</div><div class="menu-foot">AFTERDARK <i></i> PORT SABLE CITY</div></section>`;
+      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-modal="true" aria-label="Pause menu"><div class="menu-brand">${brand}</div><div class="overline"><i></i> ${name} &nbsp;/&nbsp; FREE ROAM</div><h2>Game paused<span>.</span></h2><p class="menu-caption">${city.district(g.pos)} <b>·</b> ${street}</p><button class="primary-row" data-action="close">${icon('play', 17)} Resume game ${icon('arrow', 18)}</button><div class="menu-rows">${button('map', 'map', 'City map', 'M')}${button('help', 'controls', 'Controls', '?')}${button('sound', g.sound.muted ? 'mute' : 'sound', 'Game audio', g.sound.muted ? 'OFF' : 'ON')}${button('radio', 'radio', 'Dusk FM · 98.6', g.sound.radio ? 'ON' : 'OFF')}${button('restart', 'garage', 'Return to garage', '↗')}${button('switch-world', 'compass', city.tiles ? 'Visit Port Sable arcade' : 'Visit Tuen Mun Town Centre', '↗')}</div><div class="menu-foot">AFTERDARK <i></i> ${name}</div></section>`;
     } else if (g.menu === 'help') {
       const row = (key, label) => `<div class="binding"><span>${label}</span><kbd>${key}</kbd></div>`;
-      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump')}${row('F', 'Enter vehicle')}${row('J / CLICK', 'Attack')}${row('Q / 1 / 2', 'Select equipment')}${row('DRAG', 'Look around')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">Follow the amber marker to pick up street jobs. Lose pursuing patrols to clear your heat.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
+      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump')}${row('F', 'Enter vehicle')}${row('J / CLICK', city.tiles ? 'Pulse light' : 'Attack')}${row('Q / 1 / 2', 'Select equipment')}${row('MOUSE', 'Turn view and aim')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">On foot, move the mouse to look and aim at the centre dot. Esc releases the mouse. On touchscreens, swipe to look and tap Pulse to use it.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
     } else if (g.menu === 'map') {
       this.overlay.innerHTML = `
         <section class="menu-panel map-panel" role="dialog" aria-modal="true" aria-label="City map">
           <div class="dialog-head">
-            <div><div class="overline"><i></i> PORT SABLE &nbsp;/&nbsp; NAVIGATION</div><h2>City atlas<span>.</span></h2></div>
+            <div><div class="overline"><i></i> ${name} &nbsp;/&nbsp; NAVIGATION</div><h2>City atlas<span>.</span></h2></div>
             <button class="icon-btn" data-action="${closeAction}" aria-label="Close city map">${icon('cross')}</button>
           </div>
           <div class="atlas-body">
             <div class="atlas-canvas">
               <canvas id="atlas" aria-label="Click the city map to set a waypoint"></canvas>
-              <span class="atlas-n">N ↑</span><span class="map-scale">━━ &nbsp; 50 M</span>
+              <span class="atlas-n">N ↑</span><span class="map-scale">${city.tiles ? '1 KM × 1 KM' : '━━ &nbsp; 50 M'}</span>
             </div>
             <aside class="map-info">
-              <span class="overline">CURRENT DISTRICT</span><h3>${district(g.pos)}</h3>
-              <span class="map-street">${streetName(g.pos)}</span><hr/>
+              <span class="overline">CURRENT DISTRICT</span><h3>${city.district(g.pos)}</h3>
+              <span class="map-street">${street}</span><hr/>
               <span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
-              <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
+              <p>${escapeText(g.jobStage ? g.job.last : g.job.first)}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
               <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>
             </aside>
           </div>
-          <div class="atlas-tip">${icon('pin', 15)} ${g.waypoint ? 'Custom waypoint set.' : 'Click a street to set your waypoint.'}
+          ${city.tiles ? credit : ''}<div class="atlas-tip">${icon('pin', 15)} ${g.waypoint ? 'Custom waypoint set.' : 'Click a street to set your waypoint.'}
             ${g.waypoint ? '<button class="clear-waypoint" data-action="clear-waypoint">Clear waypoint ×</button>' : '<span><kbd>ESC</kbd> Close</span>'}
           </div>
         </section>`;
@@ -446,13 +465,7 @@ export class HUD {
       get('atlas').addEventListener('click', (e) => {
         const rect = e.currentTarget.getBoundingClientRect(),
           p = this.mapTransform(e.clientX - rect.left, e.clientY - rect.top);
-        if (g.city.blocked(p.x, p.z, 0.25)) {
-          const nx = Math.round(p.x / 72) * 72,
-            nz = Math.round(p.z / 72) * 72;
-          if (Math.abs(nx - p.x) < Math.abs(nz - p.z)) p.x = nx;
-          else p.z = nz;
-        }
-        g.setWaypoint(p);
+        g.setWaypoint(g.city.snapWaypoint(p));
         this.renderMenu();
       });
     }
@@ -480,6 +493,11 @@ export class HUD {
       }
     }
   }
+  updateReticle() {
+    const g = this.game, reticle = get('aim-reticle');
+    reticle.hidden = !g.aiming;
+    get('scene').classList.toggle('aiming', !reticle.hidden);
+  }
   update(dt, force = false) {
     const g = this.game;
     if (g.paused) return;
@@ -490,7 +508,9 @@ export class HUD {
     }
     const p = g.pos,
       dist = distance(p, g.objective);
-    this.project.set(g.objective.x, 3.21 + Math.sin(g.time * 2) * 0.14, g.objective.z).project(g.camera);
+    this.project.copy(g.marker.position);
+    this.project.y += 3.21 + Math.sin(g.time * 2) * 0.14;
+    this.project.project(g.camera);
     const dest = get('destination'),
       show =
         this.project.z > 0 &&
@@ -504,9 +524,10 @@ export class HUD {
       dest.style.left = `${(this.project.x * 0.5 + 0.5) * 100}%`;
       dest.style.top = `${(-this.project.y * 0.5 + 0.5) * 100}%`;
     }
+    this.updateReticle();
     if (this.elapsed < 0.085 && !force) return;
     this.elapsed = 0;
-    const minutes = (20 * 60 + 48 + Math.floor(g.time / 11)) % 1440;
+    const minutes = ((g.city.tiles ? 14 : 20) * 60 + 48 + Math.floor(g.time / 11)) % 1440;
     this.set(
       'time',
       `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
@@ -521,12 +542,15 @@ export class HUD {
     this.set('job-text', g.jobStage ? g.job.last : g.job.first);
     this.set('job-range', meters(dist));
     this.set('dest-dist', meters(dist));
-    this.set('district', district(p));
-    this.set('street', streetName(p));
+    this.set('district', g.city.district(p));
+    this.set('street', g.city.streetName(p));
     const car = g.car;
     this.set('move-label', car ? 'Drive' : 'Move');
     this.set('interact-label', car ? 'Exit car' : 'Enter car');
-    this.set('touch-attack', car ? 'Horn' : 'Attack');
+    const canUse = !g.city.tiles || !!g.equipment;
+    this.set('touch-attack', car ? 'Horn' : g.city.tiles ? 'Pulse' : 'Attack');
+    get('touch-attack').hidden = !car && !canUse;
+    get('attack-hint').hidden = !!car || !canUse;
     this.set('touch-mode', car ? 'View' : 'Equip');
     this.set('touch-space', car ? 'Brake' : 'Jump');
     this.set('touch-interact', car ? 'Exit' : 'Enter');
@@ -546,7 +570,7 @@ export class HUD {
     );
     this.set(
       'speed',
-      car ? String(Math.round(Math.abs(car.speed) * 3.6)).padStart(3, '0') : g.equipment ? 'Pulse' : 'Fists',
+      car ? String(Math.round(Math.abs(car.speed) * 3.6)).padStart(3, '0') : g.equipment ? 'Pulse' : g.city.tiles ? 'Free' : 'Fists',
     );
     this.set('unit', car ? 'KM/H' : 'SLOT');
     this.set('meter-label', car ? 'ENGINE' : 'VITALS');
@@ -567,7 +591,6 @@ export class HUD {
     if (this.last.driving !== !!car) {
       get('vehicle-icon').innerHTML = icon(car ? 'car' : 'walk', 17);
       get('telemetry').classList.toggle('foot', !car);
-      get('attack-hint').hidden = !!car;
       get('equip-hint').hidden = !!car;
       this.last.driving = !!car;
     }
@@ -575,18 +598,6 @@ export class HUD {
     const ctx = get('context');
     ctx.hidden = !nearby;
     if (nearby) ctx.innerHTML = `<kbd>F</kbd> Enter ${cars[nearby.type].name}`;
-    const reticle = get('aim-reticle');
-    reticle.hidden = !!car || !g.equipment;
-    if (!reticle.hidden) {
-      const target = g.opponent(true),
-        p = g.player;
-      this.project
-        .set(target?.x ?? p.x + Math.sin(g.camYaw) * 18, 1.15, target?.z ?? p.z - Math.cos(g.camYaw) * 18)
-        .project(g.camera);
-      reticle.style.left = `${(this.project.x * 0.5 + 0.5) * 100}%`;
-      reticle.style.top = `${(-this.project.y * 0.5 + 0.5) * 100}%`;
-      reticle.classList.toggle('locked', !!target);
-    }
     this.compass();
     mapPaint(get('radar'), g, false);
   }

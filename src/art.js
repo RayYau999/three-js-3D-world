@@ -765,17 +765,17 @@ export function makeArt(renderer, scene) {
   };
 }
 
-export function addSky(scene) {
+export function addSky(scene, daylight = false) {
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(850, 48, 24),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        horizon: { value: new THREE.Color('#f0b09e') },
-        mid: { value: new THREE.Color('#9890b3') },
-        high: { value: new THREE.Color('#465e86') },
-        top: { value: new THREE.Color('#263954') },
+        horizon: { value: new THREE.Color(daylight ? '#d2dbe0' : '#f0b09e') },
+        mid: { value: new THREE.Color(daylight ? '#b1cadb' : '#9890b3') },
+        high: { value: new THREE.Color(daylight ? '#819eb6' : '#465e86') },
+        top: { value: new THREE.Color(daylight ? '#617e9d' : '#263954') },
       },
       vertexShader:
         'varying vec3 dir; void main(){dir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
@@ -790,7 +790,7 @@ export function addSky(scene) {
   );
   sky.renderOrder = -10;
   scene.add(sky);
-  scene.fog = new THREE.Fog(0xa696a5, 43, 373);
+  scene.fog = daylight ? new THREE.Fog(0xd2dbe0, 280, 1000) : new THREE.Fog(0xa696a5, 43, 373);
   scene.add(new THREE.HemisphereLight(0xcfd9f8, 0x63565f, 1.22));
   const key = new THREE.DirectionalLight(0xffc399, 2.14);
   key.castShadow = true;
@@ -804,8 +804,9 @@ export function addSky(scene) {
   const fill = new THREE.DirectionalLight(0x98b3df, 0.68);
   fill.position.set(45, 27, 65);
   scene.add(fill);
-  return (p) => {
-    key.target.position.set(p.x, 0, p.z - 10);
-    key.position.set(p.x - 42, 62, p.z + 12);
+  return (p, ground = 0) => {
+    sky.position.set(p.x, ground, p.z);
+    key.target.position.set(p.x, ground, p.z - 10);
+    key.position.set(p.x - 42, ground + 62, p.z + 12);
   };
 }
