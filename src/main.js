@@ -1,5 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
 import { addSky, makeArt } from './art.js';
 import { createCity } from './city.js';
 import { modelFactory } from './models.js';
@@ -24,13 +25,18 @@ function controls(game, hud) {
     'Space',
     'KeyF',
     'KeyC',
+    'KeyE',
     'KeyH',
     'KeyJ',
     'KeyQ',
     'KeyR',
+    'KeyX',
     'Digit1',
     'Digit2',
   ]);
+  let pointer = null;
+  let locked = false;
+  let wasLocked = false;
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (['Escape', 'KeyP', 'KeyM', 'Slash', 'F1'].includes(e.code)) {
@@ -52,17 +58,54 @@ function controls(game, hud) {
     if (!e.repeat) game.action(e.code);
   });
   window.addEventListener('keyup', (e) => game.keys.delete(e.code));
-  let pointer = null;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('pointerlockchange', () => {
+    wasLocked = locked;
+    locked = document.pointerLockElement === canvas;
+    if (locked) {
+      game.sound.unlock();
+      return;
+    }
+    game.firing = false;
+    game.hookHeld = false;
+    if (game.car === null) game.movement.release();
+    if (wasLocked && !game.paused && !game.menu && !game.ignoreLockLoss) hud.open('pause');
+    game.ignoreLockLoss = false;
+  });
+  document.addEventListener('pointerlockerror', () => {
+    locked = false;
+  });
   canvas.addEventListener('pointerdown', (e) => {
-    if (game.paused || pointer) return;
+    if (game.paused) return;
     canvas.focus({ preventScroll: true });
     game.sound.unlock();
+    if (game.car === null) {
+      if (!locked) {
+        pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, travel: 0, button: e.button };
+        canvas.setPointerCapture(e.pointerId);
+        if (e.pointerType === 'mouse') {
+          try {
+            const request = canvas.requestPointerLock?.();
+            request?.catch?.(() => {});
+          } catch {
+            /* pointer lock unavailable */
+          }
+        }
+        return;
+      }
+      if (e.button === 0) game.firing = true;
+      if (e.button === 2) {
+        game.hookHeld = true;
+        game.hookRequested = true;
+      }
+      return;
+    }
+    if (pointer) return;
     pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, travel: 0, button: e.button };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (!pointer || e.pointerId !== pointer.id || game.paused) return;
+    if (game.paused || locked || !pointer || e.pointerId !== pointer.id) return;
     const dx = e.clientX - pointer.x,
       dy = e.clientY - pointer.y;
     pointer.travel += Math.abs(dx) + Math.abs(dy);
@@ -74,6 +117,13 @@ function controls(game, hud) {
     pointer.y = e.clientY;
   });
   canvas.addEventListener('pointerup', (e) => {
+    if (game.car === null) {
+      if (!locked) {
+        pointer = null;
+        game.dragging = false;
+      }
+      return;
+    }
     if (pointer?.id !== e.pointerId) return;
     if (pointer.travel < 5 && pointer.button === 0 && !game.paused) game.attack();
     pointer = null;
@@ -83,10 +133,33 @@ function controls(game, hud) {
     pointer = null;
     game.dragging = false;
   });
+  window.addEventListener('mousemove', (e) => {
+    if (game.paused || !locked || game.car !== null) return;
+    game.look(e.movementX, e.movementY);
+  });
+  window.addEventListener('mousedown', (e) => {
+    if (game.paused || game.car !== null) return;
+    if (e.button === 0 && locked) game.firing = true;
+    if (e.button === 2) {
+      game.hookHeld = true;
+      game.hookRequested = true;
+    }
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (game.car !== null) return;
+    if (e.button === 0) game.firing = false;
+    if (e.button === 2) {
+      game.hookHeld = false;
+      game.movement?.release();
+    }
+  });
   window.addEventListener('blur', () => {
     game.keys.clear();
     game.dragging = false;
     pointer = null;
+    game.firing = false;
+    game.hookHeld = false;
+    if (game.car === null) game.movement?.release();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && !game.paused) {
@@ -98,6 +171,7 @@ function controls(game, hud) {
 
 async function start() {
   await Promise.all([
+    RAPIER.init(),
     document.fonts.load('700 24px "Barlow Condensed"'),
     document.fonts.load('600 16px Barlow'),
     document.fonts.load('italic 800 32px "Barlow Condensed"'),
@@ -120,6 +194,7 @@ async function start() {
     city = createCity(scene, art),
     game = new Game(scene, camera, art, city, modelFactory(art), new Sound());
   const hud = new HUD(game);
+  window.__afterdark = game;
   controls(game, hud);
   const resize = () => {
     const w = canvas.clientWidth,
@@ -128,6 +203,10 @@ async function start() {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    if (game.rifle) {
+      game.rifle.camera.aspect = w / h;
+      game.rifle.camera.updateProjectionMatrix();
+    }
     if (game.menu === 'map') hud.renderMenu();
     else hud.update(1, true);
   };
@@ -163,6 +242,12 @@ async function start() {
     hud.update(dt);
     positionSun(game.pos);
     renderer.render(scene, camera);
+    if (game.car === null && !game.paused) {
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(game.rifle.scene, game.rifle.camera);
+      renderer.autoClear = true;
+    }
   };
   requestAnimationFrame(frame);
 }

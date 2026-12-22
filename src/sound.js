@@ -23,6 +23,9 @@ export class Sound {
       this.engineGain.gain.value = 0;
       this.motor.connect(this.filter).connect(this.engineGain).connect(this.master);
       this.motor.start();
+      this.noise = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * 0.4), this.ctx.sampleRate);
+      const data = this.noise.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
   }
@@ -69,6 +72,37 @@ export class Sound {
       this.tone(466, 0.17, 0.1, 'triangle', 0.15);
     }
     if (name === 'door') this.tone(95, 0.11, 0.18, 'triangle', 0, 47);
+    if (name === 'shot') {
+      if (!this.ctx || this.muted) return;
+      const t = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noise;
+      const band = this.ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.Q.value = 0.75;
+      band.frequency.setValueAtTime(2100, t);
+      band.frequency.exponentialRampToValueAtTime(380, t + 0.16);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.5, t + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+      src.connect(band).connect(gain).connect(this.master);
+      src.start(t);
+      src.stop(t + 0.2);
+      src.onended = () => {
+        src.disconnect();
+        band.disconnect();
+        gain.disconnect();
+      };
+      this.tone(170, 0.13, 0.32, 'triangle', 0, 44);
+      this.tone(1250, 0.03, 0.08, 'square', 0, 280);
+    }
+    if (name === 'reload') {
+      this.tone(210, 0.05, 0.12, 'square', 0, 105);
+      this.tone(165, 0.06, 0.12, 'square', 0.34, 88);
+      this.tone(250, 0.045, 0.11, 'square', 1.0, 140);
+    }
+    if (name === 'empty') this.tone(330, 0.035, 0.08, 'square', 0, 150);
   }
   update(speed, driving, throttle, paused, heat, time) {
     if (!this.ctx) return;

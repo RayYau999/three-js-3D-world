@@ -1,0 +1,310 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+
+export const STEP = 1 / 120;
+export const GRAVITY = -23;
+export const MAX_RANGE = 34;
+export const MIN_ATTACH_RANGE = 1.15;
+export const ROPE_HEIGHT = 0.38;
+const MIN_SWING_LENGTH = 2.4;
+const MIN_REEL_LENGTH = 0.65;
+const CAPSULE_RADIUS = 0.43;
+const CAPSULE_HALF_STEM = 0.6;
+const ENDPOINT_REACH = CAPSULE_RADIUS + 0.12;
+const LOOK_AWAY_LIMIT = Math.cos(THREE.MathUtils.degToRad(125));
+const LOOK_AWAY_GRACE = 0.22;
+const MAX_PULL = 205;
+const GRAPPLE_JUMP_WINDOW = 0.32;
+const HOOK_SPEED = 105;
+const AIR_HOOK_SPEED = 175;
+const AIR_GRAPPLE_GRAVITY_SCALE = 0.5;
+const DOWN = { x: 0, y: -1, z: 0 };
+const IDENTITY = { x: 0, y: 0, z: 0, w: 1 };
+const STATIC = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
+
+export function createMovement(world, spawn) {
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+    .setTranslation(spawn.x, spawn.y, spawn.z).lockRotations().setCcdEnabled(true).setCanSleep(false));
+  world.createCollider(RAPIER.ColliderDesc.capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS).setFriction(0).setMass(1), body);
+
+  const current = spawn.clone();
+  const previous = spawn.clone();
+  const velocity = new THREE.Vector3();
+  const ropeOrigin = new THREE.Vector3();
+  const radial = new THREE.Vector3();
+  const direction = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+  const planar = new THREE.Vector3();
+  const change = new THREE.Vector3();
+  const foot = new THREE.Vector3();
+  const footProbe = new RAPIER.Ball(0.36);
+  let ground = null;
+  let coyote = 0;
+  let jumpBuffer = 0;
+  let jumpCooldown = 0;
+  let grappleJumpFlash = 0;
+  let rope = null;
+  let hook = null;
+
+  function lineClear(from, to) {
+    direction.subVectors(to, from);
+    const distance = direction.length();
+    if (distance <= 0.18) return true;
+    direction.multiplyScalar(1 / distance);
+    return !world.castRay(new RAPIER.Ray(from, direction), distance - 0.18, true, STATIC);
+  }
+
+  function surfaceTarget(origin, aim, from) {
+    const ray = new RAPIER.Ray(origin, aim);
+    const hit = world.castRayAndGetNormal(ray, MAX_RANGE + origin.distanceTo(from), true, STATIC);
+    if (!hit || hit.timeOfImpact <= 0) return null;
+
+    const surfaceNormal = new THREE.Vector3().copy(hit.normal);
+    const position = new THREE.Vector3().copy(ray.pointAt(hit.timeOfImpact));
+    if (direction.subVectors(from, position).dot(surfaceNormal) <= 0) return null;
+
+    // Keep the endpoint just outside the face so the cable does not hit its own anchor.
+    position.addScaledVector(surfaceNormal, 0.035);
+    const distance = position.distanceTo(from);
+    if (distance < MIN_ATTACH_RANGE || distance > MAX_RANGE || !lineClear(from, position)) return null;
+    return { position, surfaceNormal };
+  }
+
+  function groundNormal() {
+    foot.copy(current).y -= 0.56;
+    const hit = world.castShape(foot, IDENTITY, DOWN, footProbe, 0, 0.23, false, STATIC);
+    return hit?.normal1.y > 0.64 ? normal.copy(hit.normal1) : null;
+  }
+
+  function fireHook(anchor) {
+    if (!anchor || rope || hook) return;
+    ropeOrigin.copy(current).y += ROPE_HEIGHT;
+    const distance = anchor.position.distanceTo(ropeOrigin);
+    if (distance > MAX_RANGE || distance < MIN_ATTACH_RANGE || !lineClear(ropeOrigin, anchor.position)) return;
+    const floorTarget = anchor.surfaceNormal?.y > 0.64 && anchor.position.y < current.y;
+    const groundedAtFire = jumpCooldown === 0 && body.linvel().y < 4.5 && groundNormal();
+    const speed = groundedAtFire ? HOOK_SPEED : AIR_HOOK_SPEED;
+    hook = { anchor, origin: ropeOrigin.clone(), flightTime: Math.max(0.035, distance / speed), progress: 0, floorTarget };
+  }
+
+  function updateHook() {
+    if (!hook) return;
+    hook.progress += STEP / hook.flightTime;
+    if (hook.progress < 1) return;
+
+    const { anchor, floorTarget } = hook;
+    hook = null;
+    ropeOrigin.copy(current).y += ROPE_HEIGHT;
+    const distance = radial.subVectors(anchor.position, ropeOrigin).length();
+    if (distance > MAX_RANGE || !lineClear(ropeOrigin, anchor.position)) return;
+    radial.normalize();
+    // Add a small tug without replacing running or airborne momentum.
+    velocity.addScaledVector(radial, THREE.MathUtils.clamp(8 - velocity.dot(radial), 0, 6));
+    rope = {
+      anchor, length: Math.max(distance, MIN_SWING_LENGTH), reelSpeed: 0,
+      takeUpLeft: Math.min(18, Math.max(0, distance - MIN_SWING_LENGTH) * 0.69),
+      autoReel: true, slowFor: 0,
+      tension: 0, blockedFor: 0, facingAwayFor: 0,
+      jumpWindow: floorTarget ? GRAPPLE_JUMP_WINDOW : 0,
+    };
+  }
+
+  function release() {
+    hook = null;
+    rope = null;
+  }
+
+  function reset(position) {
+    release();
+    body.setTranslation(position, true);
+    body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    current.copy(position);
+    previous.copy(position);
+    velocity.set(0, 0, 0);
+    ground = null;
+    coyote = jumpBuffer = jumpCooldown = grappleJumpFlash = 0;
+  }
+
+  function grappleJumpReady() {
+    return Boolean(rope?.jumpWindow > 0 && coyote > 0);
+  }
+
+  function launchGrappleJump() {
+    direction.subVectors(rope.anchor.position, current).y = 0;
+    direction.normalize();
+    const forwardBoost = THREE.MathUtils.clamp(19 - velocity.dot(direction), 0, 11);
+    velocity.addScaledVector(direction, forwardBoost);
+    velocity.y = Math.max(velocity.y, 16.2);
+
+    // The jump needs a slack cable so it can rise above the attachment point.
+    feedCable(6);
+    grappleJumpFlash = 0.45;
+  }
+
+  function feedCable(amount) {
+    if (!rope) return;
+    ropeOrigin.copy(current).y += ROPE_HEIGHT;
+    rope.autoReel = false;
+    rope.slowFor = 0;
+    rope.takeUpLeft = 0;
+    rope.reelSpeed = 0;
+    rope.jumpWindow = 0;
+    rope.length = Math.min(MAX_RANGE, Math.max(rope.length, ropeOrigin.distanceTo(rope.anchor.position)) + amount);
+  }
+
+  function pullRope(input) {
+    ropeOrigin.copy(current).y += ROPE_HEIGHT;
+    const anchor = rope.anchor.position;
+    rope.blockedFor = lineClear(ropeOrigin, anchor) ? 0 : rope.blockedFor + STEP;
+    const distance = radial.subVectors(ropeOrigin, anchor).length();
+    rope.tension = 0;
+    if (distance < 0.001) return;
+    radial.multiplyScalar(1 / distance);
+    const facing = -radial.dot(input.view);
+    rope.facingAwayFor = facing < LOOK_AWAY_LIMIT ? rope.facingAwayFor + STEP : 0;
+    if (rope.blockedFor > 0.075 || rope.facingAwayFor >= LOOK_AWAY_GRACE) {
+      release();
+      return;
+    }
+
+    if (rope.autoReel && rope.takeUpLeft === 0 && !input.reel) {
+      const speedSq = velocity.lengthSq();
+      if (speedSq < 16) rope.slowFor += STEP;
+      else if (speedSq > 49 || rope.slowFor < 0.18) rope.slowFor = 0;
+    }
+    const recovering = !input.reel && rope.slowFor >= 0.18;
+    if (input.feed) {
+      feedCable(13 * STEP);
+    } else if (input.reel || rope.takeUpLeft > 0 || recovering) {
+      // A short motor pull gets the swing going; turning across the cable eases the reel-in.
+      let speed = 9 + 5 * THREE.MathUtils.clamp(facing, 0, 1);
+      if (recovering) {
+        // Take up idle slack without a snap, then pull until swing speed returns.
+        rope.length = Math.min(rope.length, Math.max(MIN_REEL_LENGTH, distance + 0.25));
+        speed = 7;
+      }
+      if (input.reel) speed = 20;
+      rope.reelSpeed = THREE.MathUtils.damp(rope.reelSpeed, speed, 17, STEP);
+      const takeUp = input.reel || recovering ? rope.reelSpeed * STEP : Math.min(rope.reelSpeed * STEP, rope.takeUpLeft);
+      const minimum = input.reel || recovering ? MIN_REEL_LENGTH : MIN_SWING_LENGTH;
+      rope.length -= Math.min(takeUp, Math.max(0, rope.length - minimum));
+      rope.takeUpLeft = Math.max(0, rope.takeUpLeft - takeUp);
+    } else {
+      rope.reelSpeed = 0;
+    }
+
+    // Solve a maximum distance, including the next step's tangential travel and gravity.
+    // A slack cable never pushes. Under tension only the outward radial velocity changes.
+    change.copy(velocity).y += GRAVITY * (ground ? 1 : AIR_GRAPPLE_GRAVITY_SCALE) * STEP;
+    const outward = change.dot(radial);
+    const tangentDistanceSq = Math.max(0, change.lengthSq() - outward * outward) * STEP * STEP;
+    const allowedRadius = Math.sqrt(Math.max(0, rope.length ** 2 - tangentDistanceSq));
+    const radialLimit = Math.max(-18, (allowedRadius - distance) * (distance > rope.length ? 0.32 : 1) / STEP);
+    const correction = THREE.MathUtils.clamp(outward - radialLimit, 0, MAX_PULL * STEP);
+    velocity.addScaledVector(radial, -correction);
+    rope.tension = correction / (MAX_PULL * STEP);
+  }
+
+  function steer(input) {
+    if (ground) {
+      planar.copy(velocity).projectOnPlane(ground);
+      if (input.slide) {
+        // Let gravity feed a downhill slide while surface drag bleeds off flat-ground speed.
+        velocity.addScaledVector(planar, -0.32 * STEP);
+        velocity.addScaledVector(change.copy(input.move).projectOnPlane(ground), 5 * STEP);
+      } else if (input.move.lengthSq() > 0) {
+        direction.copy(input.move).projectOnPlane(ground).normalize();
+        const along = planar.dot(direction);
+        const topSpeed = input.sprint ? 12.5 : 8.5;
+        velocity.addScaledVector(direction, THREE.MathUtils.clamp(topSpeed - along, -10 * STEP, 46 * STEP));
+        change.copy(planar).addScaledVector(direction, -along);
+        velocity.addScaledVector(change, -Math.min(1, 8 * STEP));
+      } else {
+        velocity.addScaledVector(planar, -Math.min(1, 6 * STEP));
+      }
+    } else {
+      change.copy(input.move);
+      if (rope) {
+        ropeOrigin.copy(current).y += ROPE_HEIGHT;
+        radial.subVectors(ropeOrigin, rope.anchor.position);
+        // Steer normally with slack in the line; pump the swing as the cable goes taut.
+        if (radial.length() >= rope.length - 0.2) change.projectOnPlane(radial.normalize());
+      }
+      let steering = 7;
+      if (rope) {
+        steering = 22;
+        // Opposite input brakes the swing without adding drag when the player lets go.
+        if (velocity.dot(change) < 0) steering = 32;
+      }
+      velocity.addScaledVector(change, steering * STEP);
+      velocity.multiplyScalar(1 - 0.08 * STEP);
+    }
+
+  }
+
+  function prepareStep(input) {
+    previous.copy(current);
+    velocity.copy(body.linvel());
+    jumpCooldown = Math.max(0, jumpCooldown - STEP);
+    jumpBuffer = Math.max(0, jumpBuffer - STEP);
+    grappleJumpFlash = Math.max(0, grappleJumpFlash - STEP);
+    ground = jumpCooldown === 0 && velocity.y < 4.5 ? groundNormal() : null;
+    coyote = ground ? 0.10 : Math.max(0, coyote - STEP);
+
+    updateHook();
+    steer(input);
+    const waitingForCatch = hook?.floorTarget && (1 - hook.progress) * hook.flightTime <= jumpBuffer;
+    if (jumpBuffer > 0 && coyote > 0 && !waitingForCatch) {
+      if (grappleJumpReady()) launchGrappleJump();
+      else velocity.y = Math.max(velocity.y, 9.2);
+      jumpBuffer = coyote = 0;
+      jumpCooldown = 0.16;
+      ground = null;
+    }
+    if (rope) {
+      rope.jumpWindow = Math.max(0, rope.jumpWindow - STEP);
+      pullRope(input);
+    }
+    body.setLinvel(velocity, true);
+    const gravityScale = !ground && (hook || rope) ? AIR_GRAPPLE_GRAVITY_SCALE : 1;
+    if (body.gravityScale() !== gravityScale) body.setGravityScale(gravityScale, true);
+  }
+
+  function finishStep() {
+    current.copy(body.translation());
+    velocity.copy(body.linvel());
+    if (rope) {
+      // Check the actual hook point against the player's capsule, not the cable length.
+      change.subVectors(rope.anchor.position, current);
+      change.y -= THREE.MathUtils.clamp(change.y, -CAPSULE_HALF_STEM, CAPSULE_HALF_STEM);
+      if (change.lengthSq() <= ENDPOINT_REACH ** 2) release();
+    }
+  }
+
+  function step(input) {
+    prepareStep(input);
+    world.step();
+    finishStep();
+  }
+
+  function shotHit(origin, aim, range) {
+    return world.castRay(new RAPIER.Ray(origin, aim), range, true, undefined, undefined, undefined, body);
+  }
+
+  return {
+    current, previous, velocity, fireHook, release, reset, step, prepareStep, finishStep, lineClear, surfaceTarget, shotHit,
+    push(dx, dy, dz) {
+      const v = body.linvel();
+      body.setLinvel({ x: v.x + dx, y: v.y + dy, z: v.z + dz }, true);
+    },
+    ownsCollider(collider) { return collider.parent()?.handle === body.handle; },
+    remove() { world.removeRigidBody(body); },
+    queueJump() { jumpBuffer = 0.13; },
+    slacken() { feedCable(0.85); },
+    get rope() { return rope; },
+    get hook() { return hook; },
+    get grounded() { return Boolean(ground); },
+    get grappleJumpReady() { return grappleJumpReady(); },
+    get grappleJumpFlash() { return grappleJumpFlash > 0; },
+  };
+}

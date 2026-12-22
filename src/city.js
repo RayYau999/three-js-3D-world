@@ -194,6 +194,187 @@ function escape(b, f, u, h) {
 }
 
 const crownGeometry = new THREE.IcosahedronGeometry(1, 1);
+function addAetherCore(scene, city) {
+  const CORE_X = 108;
+  const CORE_Z = -36;
+  const CORE_Y = 2.1;
+  const BASE_Y = 0.08;
+  const root = new THREE.Group();
+  root.position.set(CORE_X, CORE_Y, CORE_Z);
+  scene.add(root);
+
+  const preset = {
+    primary: 0x00f0ff,
+    rimLight: 0x38bdf8,
+    fillLight: 0x1d4ed8,
+  };
+
+  const crystalInner = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.55, 0),
+    new THREE.MeshStandardMaterial({
+      color: preset.primary,
+      emissive: preset.primary,
+      emissiveIntensity: 1.8,
+      roughness: 0.26,
+      metalness: 0.2,
+    }),
+  );
+  root.add(crystalInner);
+
+  const crystalShellGeo = new THREE.OctahedronGeometry(1.05, 0);
+  crystalShellGeo.scale(0.82, 1.28, 0.82);
+  const crystalShell = new THREE.Mesh(
+    crystalShellGeo,
+    new THREE.MeshPhysicalMaterial({
+      color: 0xe7fbff,
+      metalness: 0.08,
+      roughness: 0.1,
+      transmission: 0.72,
+      transparent: true,
+      opacity: 0.92,
+      ior: 1.5,
+      clearcoat: 1,
+      clearcoatRoughness: 0.09,
+      flatShading: true,
+    }),
+  );
+  crystalShell.castShadow = true;
+  root.add(crystalShell);
+
+  const edgeHighlight = new THREE.LineSegments(
+    new THREE.EdgesGeometry(crystalShellGeo),
+    new THREE.LineBasicMaterial({ color: preset.primary, transparent: true, opacity: 0.42 }),
+  );
+  crystalShell.add(edgeHighlight);
+
+  const ringMaterialA = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.28 });
+  const ringMaterialB = new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.88, roughness: 0.34 });
+  const ringNodeMaterial = new THREE.MeshStandardMaterial({
+    color: preset.primary,
+    emissive: preset.primary,
+    emissiveIntensity: 1.9,
+    roughness: 0.25,
+    metalness: 0.2,
+  });
+
+  function makeRing(radius, tube, radialSegments, nodes, material) {
+    const ring = new THREE.Group();
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 16, radialSegments), material);
+    torus.castShadow = true;
+    torus.receiveShadow = true;
+    ring.add(torus);
+    const clampGeo = new THREE.BoxGeometry(tube * 2.8, tube * 2.4, tube * 2.8);
+    const nodeGeo = new THREE.SphereGeometry(tube * 1.1, 12, 12);
+    for (let i = 0; i < nodes; i++) {
+      const a = (i / nodes) * Math.PI * 2;
+      const x = Math.cos(a) * radius;
+      const y = Math.sin(a) * radius;
+      const clamp = new THREE.Mesh(clampGeo, ringMaterialB);
+      clamp.position.set(x, y, 0);
+      clamp.rotation.z = a;
+      ring.add(clamp);
+      const node = new THREE.Mesh(nodeGeo, ringNodeMaterial);
+      node.position.set(Math.cos(a) * (radius + tube * 1.1), Math.sin(a) * (radius + tube * 1.1), 0);
+      ring.add(node);
+    }
+    return ring;
+  }
+
+  const ringInner = makeRing(1.56, 0.04, 72, 4, ringMaterialA);
+  const ringMid = makeRing(1.95, 0.052, 84, 6, ringMaterialB);
+  const ringOuter = makeRing(2.36, 0.06, 96, 8, ringMaterialA);
+  ringInner.rotation.set(0.45, 0.18, 0);
+  ringMid.rotation.set(-0.4, 0.58, 0.24);
+  ringOuter.rotation.set(0.2, -0.3, 0.35);
+  root.add(ringInner, ringMid, ringOuter);
+
+  const base = new THREE.Group();
+  base.position.set(CORE_X, BASE_Y, CORE_Z);
+  scene.add(base);
+  const pedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.75, 3.05, 0.16, 48),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.23 }),
+  );
+  pedestal.receiveShadow = true;
+  base.add(pedestal);
+  const glowRingGeo = new THREE.TorusGeometry(2.55, 0.026, 12, 72);
+  glowRingGeo.rotateX(Math.PI / 2);
+  const glowRing = new THREE.Mesh(glowRingGeo, ringNodeMaterial);
+  glowRing.position.y = 0.09;
+  base.add(glowRing);
+
+  const particleCount = 100;
+  const positions = new Float32Array(particleCount * 3);
+  for (let i = 0; i < particleCount; i++) {
+    const r = 1.8 + Math.random() * 3.2;
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    positions[i * 3] = CORE_X + r * Math.sin(phi) * Math.cos(theta);
+    positions[i * 3 + 1] = (Math.random() - 0.4) * 4.2;
+    positions[i * 3 + 2] = CORE_Z + r * Math.sin(phi) * Math.sin(theta);
+  }
+  const particles = new THREE.Points(
+    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3)),
+    new THREE.PointsMaterial({
+      color: preset.primary,
+      size: 0.07,
+      transparent: true,
+      opacity: 0.65,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  scene.add(particles);
+
+  const coreLight = new THREE.PointLight(preset.primary, 2.4, 10);
+  coreLight.position.set(CORE_X, CORE_Y, CORE_Z);
+  scene.add(coreLight);
+
+  const rimLight = new THREE.DirectionalLight(preset.rimLight, 1.35);
+  rimLight.position.set(102, CORE_Y + 4.2, -42);
+  scene.add(rimLight);
+
+  const fillLight = new THREE.PointLight(preset.fillLight, 1.1, 16);
+  fillLight.position.set(CORE_X, CORE_Y - 2.8, CORE_Z + 3);
+  scene.add(fillLight);
+
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.55, 32, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x7be6ff,
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    }),
+  );
+  beacon.position.set(CORE_X, 16, CORE_Z);
+  scene.add(beacon);
+
+  city.addPost(CORE_X, CORE_Z, 2.55);
+
+  return {
+    update(dt, time) {
+      root.position.y = CORE_Y + Math.sin(time * 1.25) * 0.08;
+      crystalShell.rotation.y += dt * 0.46;
+      crystalInner.rotation.y -= dt * 0.92;
+      crystalInner.rotation.x += dt * 0.51;
+      ringInner.rotation.x += dt * 1.15;
+      ringInner.rotation.y += dt * 0.75;
+      ringMid.rotation.y -= dt * 0.85;
+      ringMid.rotation.z += dt * 0.65;
+      ringOuter.rotation.x -= dt * 0.45;
+      ringOuter.rotation.z -= dt * 0.55;
+      particles.rotation.y = time * 0.06;
+      coreLight.intensity = 2.25 + Math.sin(time * 2.9) * 0.38;
+      beacon.material.opacity = 0.16 + (Math.sin(time * 2.7) + 1) * 0.06;
+    },
+  };
+}
+
 function tree(b, art, city, x, z, rng, scale = 1) {
   city.addPost(x, z, 0.19 * scale);
   b.floor(x, 0.205, z, 3.25, 2.65, '#555759');
@@ -764,5 +945,7 @@ export function createCity(scene, art) {
         edge.box(axis ? n : k, 0.98, axis ? k : n, 0.68, 0.18, 0.68, '#b1a59a');
     }
   edge.build(scene);
+  const aetherCore = addAetherCore(scene, city);
+  city.update = (dt, time) => aetherCore.update(dt, time);
   return city;
 }

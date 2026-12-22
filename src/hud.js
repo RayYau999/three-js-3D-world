@@ -276,14 +276,14 @@ export class HUD {
       <div id="destination" aria-hidden="true"><div class="dest-diamond">${icon('case', 15)}</div><span id="dest-dist"></span><i></i></div>
       <aside class="radar-block"><button id="radar-button" class="radar" data-action="map" title="Open city map (M)" aria-label="Open city map"><canvas id="radar"></canvas><span class="radar-n">N</span><span class="radar-key">M</span><span class="radar-corner"></span></button>
       <div class="location">${icon('pin', 22)}<div><strong id="district">Old Quarter</strong><span id="street">Marlow Avenue</span></div></div></aside>
-      <div id="context" hidden></div><nav class="quick-bar" aria-label="Game shortcuts"><button data-action="help" title="Show all controls"><kbd id="move-key">WASD</kbd><span id="move-label">Drive</span></button><button data-action="interact"><kbd>F</kbd><span id="interact-label">Exit car</span></button><button id="attack-hint" data-action="touch-attack" hidden><kbd>J</kbd><span>Attack</span></button><button id="equip-hint" data-action="equip" hidden><kbd>Q</kbd><span>Equip</span></button><button data-action="map"><kbd>M</kbd><span>Map</span></button><button data-action="pause"><kbd>ESC</kbd><span>Pause</span></button></nav>
+      <div id="context" hidden></div><nav class="quick-bar" aria-label="Game shortcuts"><button data-action="help" title="Show all controls"><kbd id="move-key">WASD</kbd><span id="move-label">Drive</span></button><button data-action="interact"><kbd>F</kbd><span id="interact-label">Exit car</span></button><button id="attack-hint" data-action="touch-attack" hidden><kbd>LMB</kbd><span>Fire</span></button><button id="equip-hint" data-action="equip" hidden><kbd>RMB</kbd><span>Grapple</span></button><button data-action="map"><kbd>M</kbd><span>Map</span></button><button data-action="pause"><kbd>ESC</kbd><span>Pause</span></button></nav>
       <section id="telemetry" class="telemetry" aria-label="Vehicle telemetry">
         <div class="vehicle-name"><span id="vehicle-icon">${icon('car', 17)}</span><span id="vehicle-name">VESPER GT</span><small id="condition" title="Vehicle condition"></small></div>
         <div class="speed-line"><b id="speed">000</b><div class="speed-unit"><em id="gear">N</em><span id="unit">KM/H</span></div></div>
         <div class="rev-bar">${'<i></i>'.repeat(18)}</div>
         <div class="rev-label"><span id="meter-label">ENGINE</span><span id="meter-value">IDLE</span></div>
       </section>
-      <div id="notice" role="status" aria-live="polite"></div><div id="aim-reticle" hidden aria-hidden="true"></div><div id="flash"></div>
+      <div id="notice" role="status" aria-live="polite"></div><div id="aim-reticle" hidden aria-hidden="true"></div><div id="ammo-readout" hidden><div class="ammo-line"><b id="ammo-count">50</b><span>/ 50</span></div><em id="ammo-hint">R · RELOAD</em><div class="ammo-bar"><i id="ammo-bar-fill"></i></div></div><div id="flash"></div>
       <div class="touch-controls"><div class="touch-pad"><button data-hold="KeyA" aria-label="Left">◀</button><button data-hold="KeyW" aria-label="Forward">▲</button><button data-hold="KeyD" aria-label="Right">▶</button><button data-hold="KeyS" aria-label="Back or brake">▼</button></div><div class="touch-actions"><button data-action="touch-f" id="touch-interact">Exit</button><button data-action="touch-attack" id="touch-attack">Horn</button><button data-action="touch-mode" id="touch-mode">View</button><button data-hold="Space" id="touch-space">Brake</button><button data-action="map" aria-label="City map">${icon('map', 16)}</button><button data-action="pause" aria-label="Pause game">${icon('pause', 16)}</button></div></div>`;
     this.root.addEventListener('click', (e) => {
       const el = e.target.closest('[data-action]');
@@ -375,7 +375,7 @@ export class HUD {
     if (action === 'interact' || action === 'touch-f') g.action('KeyF');
     if (action === 'touch-attack') g.attack();
     if (action === 'equip') g.action('KeyQ');
-    if (action === 'touch-mode') g.action(g.car ? 'KeyC' : 'KeyQ');
+    if (action === 'touch-mode') g.action(g.car ? 'KeyC' : 'Space');
     get('scene').focus({ preventScroll: true });
     this.update(1, true);
   }
@@ -386,6 +386,15 @@ export class HUD {
     g.menu = mode;
     g.paused = true;
     g.keys.clear();
+    if (g.car === null) {
+      g.firing = false;
+      g.hookHeld = false;
+      g.movement?.release();
+    }
+    if (document.pointerLockElement) {
+      g.ignoreLockLoss = true;
+      document.exitPointerLock?.();
+    }
     this.root.inert = true;
     this.root.classList.add('behind-menu');
     this.overlay.hidden = false;
@@ -401,7 +410,16 @@ export class HUD {
     this.overlay.replaceChildren();
     this.root.inert = false;
     this.root.classList.remove('behind-menu');
-    get('scene').focus({ preventScroll: true });
+    const canvas = get('scene');
+    canvas.focus({ preventScroll: true });
+    if (g.car === null) {
+      try {
+        const request = canvas.requestPointerLock?.();
+        request?.catch?.(() => {});
+      } catch {
+        /* drag to look if pointer lock is unavailable */
+      }
+    }
   }
   escape() {
     if (!this.game.menu) this.open('pause');
@@ -417,7 +435,7 @@ export class HUD {
       this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-modal="true" aria-label="Pause menu"><div class="menu-brand">${brand}</div><div class="overline"><i></i> PORT SABLE &nbsp;/&nbsp; FREE ROAM</div><h2>Game paused<span>.</span></h2><p class="menu-caption">${district(g.pos)} <b>·</b> ${streetName(g.pos)}</p><button class="primary-row" data-action="close">${icon('play', 17)} Resume game ${icon('arrow', 18)}</button><div class="menu-rows">${button('map', 'map', 'City map', 'M')}${button('help', 'controls', 'Controls', '?')}${button('sound', g.sound.muted ? 'mute' : 'sound', 'Game audio', g.sound.muted ? 'OFF' : 'ON')}${button('radio', 'radio', 'Dusk FM · 98.6', g.sound.radio ? 'ON' : 'OFF')}${button('restart', 'garage', 'Return to garage', '↗')}</div><div class="menu-foot">AFTERDARK <i></i> PORT SABLE CITY</div></section>`;
     } else if (g.menu === 'help') {
       const row = (key, label) => `<div class="binding"><span>${label}</span><kbd>${key}</kbd></div>`;
-      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump')}${row('F', 'Enter vehicle')}${row('J / CLICK', 'Attack')}${row('Q / 1 / 2', 'Select equipment')}${row('DRAG', 'Look around')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">Follow the amber marker to pick up street jobs. Lose pursuing patrols to clear your heat.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
+      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('MOUSE / DRAG', 'Aim')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump')}${row('C', 'Slide')}${row('RMB', 'Grapple / swing')}${row('LMB / J', 'Rifle fire')}${row('R', 'Reload (50 rounds)')}${row('E / X', 'Reel in / slack')}${row('F', 'Enter vehicle')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">Hold right mouse to fire the grapple at any building, swing with WASD, then let go to fly. Left mouse fires the rifle at rogue drones. Follow the amber marker to pick up street jobs.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
     } else if (g.menu === 'map') {
       this.overlay.innerHTML = `
         <section class="menu-panel map-panel" role="dialog" aria-modal="true" aria-label="City map">
@@ -526,9 +544,9 @@ export class HUD {
     const car = g.car;
     this.set('move-label', car ? 'Drive' : 'Move');
     this.set('interact-label', car ? 'Exit car' : 'Enter car');
-    this.set('touch-attack', car ? 'Horn' : 'Attack');
-    this.set('touch-mode', car ? 'View' : 'Equip');
-    this.set('touch-space', car ? 'Brake' : 'Jump');
+    this.set('touch-attack', car ? 'Horn' : 'Fire');
+    this.set('touch-mode', car ? 'View' : 'Jump');
+    this.set('touch-space', car ? 'Brake' : 'Slide');
     this.set('touch-interact', car ? 'Exit' : 'Enter');
     this.set('vehicle-name', car ? cars[car.type].name : 'On foot');
     this.set('condition', car && car.hp < 99 ? `${Math.ceil(car.hp)}%` : '');
@@ -540,16 +558,18 @@ export class HUD {
           : car.speed < 0
             ? 'R'
             : 1 + Math.min(4, Math.floor(car.speed / 7.5))
-        : g.equipment
-          ? '02'
-          : '01',
+        : g.movement?.rope
+          ? 'G'
+          : 'F',
     );
     this.set(
       'speed',
-      car ? String(Math.round(Math.abs(car.speed) * 3.6)).padStart(3, '0') : g.equipment ? 'Pulse' : 'Fists',
+      car
+        ? String(Math.round(Math.abs(car.speed) * 3.6)).padStart(3, '0')
+        : String(Math.round((g.footSpeed || 0) * 3.6)).padStart(3, '0'),
     );
-    this.set('unit', car ? 'KM/H' : 'SLOT');
-    this.set('meter-label', car ? 'ENGINE' : 'VITALS');
+    this.set('unit', 'KM/H');
+    this.set('meter-label', car ? 'ENGINE' : 'GRAPPLE');
     this.set(
       'meter-value',
       car
@@ -558,11 +578,19 @@ export class HUD {
           : Math.abs(car.speed) < 0.48
             ? 'IDLE'
             : 'RPM × 1000'
-        : `${Math.ceil(g.health)}%`,
+        : g.movement?.rope
+          ? g.movement.rope.tension > 0.015
+            ? 'SWINGING'
+            : 'SLACK'
+          : g.movement?.hook
+            ? 'HOOK OUT'
+            : g.aimTarget
+              ? 'AIM READY'
+              : 'STOWED',
     );
     const amount = car
       ? 2 + Math.floor(((Math.abs(car.speed) % 7.5) / 7.5) * 13 + (Math.abs(car.speed) / 34) * 2)
-      : Math.ceil(g.health * 0.18);
+      : Math.min(18, Math.ceil(((g.footSpeed || 0) / 28) * 16));
     this.revEls.forEach((el, i) => el.classList.toggle('active', i < amount));
     if (this.last.driving !== !!car) {
       get('vehicle-icon').innerHTML = icon(car ? 'car' : 'walk', 17);
@@ -576,16 +604,23 @@ export class HUD {
     ctx.hidden = !nearby;
     if (nearby) ctx.innerHTML = `<kbd>F</kbd> Enter ${cars[nearby.type].name}`;
     const reticle = get('aim-reticle');
-    reticle.hidden = !!car || !g.equipment;
+    reticle.hidden = !!car;
     if (!reticle.hidden) {
-      const target = g.opponent(true),
-        p = g.player;
-      this.project
-        .set(target?.x ?? p.x + Math.sin(g.camYaw) * 18, 1.15, target?.z ?? p.z - Math.cos(g.camYaw) * 18)
-        .project(g.camera);
-      reticle.style.left = `${(this.project.x * 0.5 + 0.5) * 100}%`;
-      reticle.style.top = `${(-this.project.y * 0.5 + 0.5) * 100}%`;
-      reticle.classList.toggle('locked', !!target);
+      reticle.style.left = '50%';
+      reticle.style.top = '50%';
+      reticle.classList.toggle('locked', Boolean(g.aimTarget || g.movement?.rope || g.movement?.hook));
+    }
+    const ammoBox = get('ammo-readout');
+    ammoBox.hidden = !!car;
+    if (!ammoBox.hidden && g.combat) {
+      const count = g.combat.ammo;
+      const mag = g.combat.magazine;
+      const reloading = g.combat.reloading;
+      this.set('ammo-count', reloading ? '··' : String(count).padStart(2, '0'));
+      ammoBox.classList.toggle('low', !reloading && count <= 10);
+      ammoBox.classList.toggle('reloading', reloading);
+      this.set('ammo-hint', reloading ? 'RELOADING' : count < mag ? 'R · RELOAD' : '50 ROUNDS');
+      get('ammo-bar-fill').style.width = `${reloading ? Math.round(g.combat.reloadProgress * 100) : 0}%`;
     }
     this.compass();
     mapPaint(get('radar'), g, false);

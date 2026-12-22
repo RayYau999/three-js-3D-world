@@ -1434,3 +1434,72 @@ kbd {
     margin: 7px 0;
   }
 }
+
+
+#ammo-readout {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 36px);
+  transform: translateX(-50%);
+  min-width: 104px;
+  padding: 6px 14px 7px;
+  text-align: center;
+  background: rgba(8, 13, 17, 0.55);
+  border: 1px solid rgba(107, 196, 208, 0.24);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+#ammo-readout[hidden] {
+  display: none;
+}
+#ammo-readout .ammo-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  font-family: var(--cond);
+  letter-spacing: 0.06em;
+}
+#ammo-readout #ammo-count {
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1;
+  color: #f7f1df;
+}
+#ammo-readout .ammo-line span {
+  font: 600 12px var(--cond);
+  color: #9fb0b8;
+}
+#ammo-readout #ammo-hint {
+  display: block;
+  margin-top: 3px;
+  font: 600 9px var(--cond);
+  font-style: normal;
+  letter-spacing: 0.16em;
+  color: #ffd18e;
+}
+#ammo-readout.low #ammo-count {
+  color: #ff8a67;
+}
+#ammo-readout.reloading #ammo-hint {
+  color: #9dd6c7;
+}
+#ammo-readout .ammo-bar {
+  height: 2px;
+  margin-top: 5px;
+  background: #22343d;
+  overflow: hidden;
+  opacity: 0;
+}
+#ammo-readout.reloading .ammo-bar {
+  opacity: 1;
+}
+#ammo-bar-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: #9dd6c7;
+  box-shadow: 0 0 6px #9dd6c7;
+}

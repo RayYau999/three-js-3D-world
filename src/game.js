@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { angleDelta, clamp, damp, distance, mix, random, TAU } from './geometry.js';
+import RAPIER from '@dimforge/rapier3d-compat';
 import { START, GARAGE, STEP, STREETS, EDGE, ROAD, roadRoute } from './city.js';
 import { cars, posePerson } from './models.js';
+import { createMovement, GRAVITY, ROPE_HEIGHT, STEP as PHYS_STEP } from './physics.js';
+import { createCombat, createRifle } from './combat.js';
 
 export const contracts = [
   {
@@ -76,23 +79,96 @@ export class Game {
     this.equipment = 0;
     this.attackWait = 0;
     this.attackAnim = 0;
-    this.phase = 0;
-    this.stepHeight = 0;
-    this.verticalSpeed = 0;
-    this.camYaw = 0.45;
+    this.camYaw = 0;
     this.camPitch = 0;
+    this.pitch = 0.04;
     this.camMode = 0;
     this.orbitTime = 0;
     this.dragging = false;
     this.camLook = vec();
     this.cameraSettled = false;
-    this.player = { x: START.x, z: START.z, h: 0, model: models.person(0) };
-    scene.add(this.player.model.root);
-    this.ownCar = this.addCar('coupe', '#a62b38', START.x, START.z, 0, 'parked');
+
+    // first-person physics character state (merged from the grapple lab)
+    this.GROUND = 0.14;
+    this.SPAWN = vec(START.x, this.GROUND + 1.07, START.z);
+    this.firing = false;
+    this.hookHeld = false;
+    this.hookRequested = false;
+    this.shotRequested = false;
+    this.eyeHeight = 0.69;
+    this.footSpeed = 0;
+    this.footGrounded = true;
+    this.aimTarget = null;
+    this.physAcc = 0;
+    this.tmp = vec();
+    this.forward = vec();
+    this.right = vec();
+    this.viewDir = vec();
+    this.chest = vec();
+    this.target = vec();
+    this.tip = vec();
+    this.physicsInput = { move: vec(), view: vec(), slide: false, sprint: false, reel: false, feed: false };
+
+    // Rapier world built from the existing Port Sable city blocks
+    const world = new RAPIER.World({ x: 0, y: GRAVITY, z: 0 });
+    world.timestep = PHYS_STEP;
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(420, 0.5, 420).setTranslation(0, this.GROUND - 0.5, 0).setFriction(0),
+    );
+    for (const b of city.blocks) {
+      world.createCollider(
+        RAPIER.ColliderDesc.cuboid(b.w / 2, b.h / 2, b.d / 2).setTranslation(b.x, b.h / 2, b.z).setFriction(0),
+      );
+    }
+    const edge = EDGE + ROAD + 1.6;
+    for (const [x, z, w, d] of [
+      [0, -edge, edge * 2, 2],
+      [0, edge, edge * 2, 2],
+      [-edge, 0, 2, edge * 2],
+      [edge, 0, 2, edge * 2],
+    ]) {
+      world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, 70, d / 2).setTranslation(x, 69, z));
+    }
+    this.physicsWorld = world;
+    this.movement = createMovement(world, this.SPAWN);
+    this.rifle = createRifle();
+    this.pendingDamage = 0;
+    this.combat = createCombat(scene, world, this.movement, {
+      onHurt: (amount) => {
+        this.pendingDamage += amount;
+      },
+      onShot: () => {
+        this.sound.fx('shot');
+        this.panicNearby(20);
+      },
+      onReload: () => this.sound.fx('reload'),
+      onEmpty: () => this.sound.fx('empty'),
+      getPeople: () => this.people,
+      onPersonHit: (person, damage, direction, point, headshot) =>
+        this.shootPerson(person, damage, direction, headshot),
+    });
+
+    // grapple cable + surface indicator
+    this.ropePoints = new Float32Array(25 * 3);
+    this.ropeGeometry = new THREE.BufferGeometry();
+    this.ropeAttribute = new THREE.BufferAttribute(this.ropePoints, 3).setUsage(THREE.DynamicDrawUsage);
+    this.ropeGeometry.setAttribute('position', this.ropeAttribute);
+    this.cable = new THREE.Line(this.ropeGeometry, new THREE.LineBasicMaterial({ color: 0xffd18e }));
+    this.cable.frustumCulled = false;
+    this.cable.visible = false;
+    scene.add(this.cable);
+    this.surfaceIndicator = new THREE.Mesh(
+      new THREE.RingGeometry(0.12, 0.22, 16),
+      new THREE.MeshBasicMaterial({ color: 0x64ffd9, side: THREE.DoubleSide, toneMapped: false }),
+    );
+    this.surfaceIndicator.visible = false;
+    scene.add(this.surfaceIndicator);
+    this.indicatorForward = vec(0, 0, 1);
+
+    this.player = { x: START.x, z: START.z, h: 0 };
+    this.ownCar = this.addCar('coupe', '#a62b38', START.x + 3.6, START.z - 2.6, 0, 'parked');
     this.ownCar.owned = true;
-    this.car = this.ownCar;
-    this.car.mode = 'player';
-    this.player.model.root.visible = false;
+    this.car = null;
     this.populate();
     this.makeMarker();
     this.updateMarker();
@@ -188,6 +264,8 @@ export class Game {
         swing: 0,
         points: [],
         next: 0,
+        hp: officer ? 100 : 70,
+        alerted: false,
       };
     model.root.position.set(x, 0.14, z);
     this.scene.add(model.root);
@@ -365,13 +443,20 @@ export class Game {
         this.notify('Door blocked', 'Move the vehicle into the clear.');
         return;
       }
-      Object.assign(this.player, open, { h: c.h });
-      this.player.model.root.visible = true;
-      this.player.model.root.position.set(open.x, 0, open.z);
+      this.player.x = open.x;
+      this.player.z = open.z;
+      this.player.h = c.h;
       c.mode = 'parked';
       c.speed = c.vx = c.vz = 0;
       this.car = null;
       this.camYaw = c.h;
+      this.pitch = 0.03;
+      this.eyeHeight = 0.69;
+      this.physAcc = 0;
+      this.hookHeld = false;
+      this.firing = false;
+      this.movement.release();
+      this.movement.reset(vec(open.x, this.GROUND + 1.07, open.z));
       this.orbitTime = 0;
     } else {
       const c = this.nearestCar();
@@ -394,13 +479,19 @@ export class Game {
       }
       this.car = c;
       c.mode = 'player';
-      this.player.model.root.visible = false;
       c.vx = Math.sin(c.h) * c.speed;
       c.vz = -Math.cos(c.h) * c.speed;
       this.camYaw = c.h + 0.12;
       this.orbitTime = 0;
-      this.stepHeight = 0;
-      this.verticalSpeed = 0;
+      this.hookHeld = false;
+      this.firing = false;
+      this.movement.release();
+      this.cable.visible = false;
+      this.surfaceIndicator.visible = false;
+      if (document.pointerLockElement) {
+        this.ignoreLockLoss = true;
+        document.exitPointerLock?.();
+      }
     }
     this.routeTime = 0;
     this.sound.fx('door');
@@ -480,21 +571,51 @@ export class Game {
       this.car.speed = 0;
     }
     const c = this.ownCar;
-    Object.assign(c, { ...START, h: 0, hp: 100, vx: 0, vz: 0, speed: 0, steer: 0, mode: 'player' });
-    this.car = c;
+    Object.assign(c, {
+      x: START.x + 3.6,
+      z: START.z - 2.6,
+      h: 0,
+      hp: 100,
+      vx: 0,
+      vz: 0,
+      speed: 0,
+      steer: 0,
+      mode: 'parked',
+    });
+    this.car = null;
     this.health = 100;
     this.heat = this.crimeScore = 0;
     this.searching = false;
-    this.player.model.root.visible = false;
+    this.player.x = START.x;
+    this.player.z = START.z;
+    this.player.h = 0;
     this.waypoint = null;
     this.keys.clear();
-    this.camYaw = c.h + 0.48;
+    this.camYaw = 0;
+    this.pitch = 0.04;
+    this.eyeHeight = 0.69;
+    this.physAcc = 0;
     this.camPitch = 0;
     this.camMode = 0;
     this.orbitTime = 0;
     this.cameraSettled = false;
+    this.hookHeld = false;
+    this.firing = false;
+    this.hookRequested = false;
+    this.shotRequested = false;
+    this.pendingDamage = 0;
+    this.movement.release();
+    this.movement.reset(this.SPAWN);
+    this.combat.reset(true);
+    this.cable.visible = false;
+    this.surfaceIndicator.visible = false;
+    if (document.pointerLockElement) {
+      this.ignoreLockLoss = true;
+      document.exitPointerLock?.();
+    }
     this.setRoute();
     this.updateCarModel(c, 0);
+    this.updateCamera(1, true);
     this.notify(reason, 'Marlow Avenue  ·  Old Quarter');
   }
   damage(amount) {
@@ -612,57 +733,155 @@ export class Game {
       dt,
     );
   }
-  foot(dt) {
-    const p = this.player;
-    let x = (this.down('KeyD', 'ArrowRight') ? 1 : 0) - (this.down('KeyA', 'ArrowLeft') ? 1 : 0),
-      z = (this.down('KeyW', 'ArrowUp') ? 1 : 0) - (this.down('KeyS', 'ArrowDown') ? 1 : 0);
-    const len = Math.hypot(x, z),
-      pace = len ? (this.down('ShiftLeft', 'ShiftRight') ? 6.6 : 3.48) : 0;
-    if (len) {
-      x /= len;
-      z /= len;
-      const dx = Math.cos(this.camYaw) * x + Math.sin(this.camYaw) * z,
-        dz = Math.sin(this.camYaw) * x - Math.cos(this.camYaw) * z;
-      const heading = this.equipment ? this.camYaw : Math.atan2(dx, -dz);
-      p.h += angleDelta(p.h, heading) * Math.min(1, dt * 14);
-      const ox = p.x,
-        oz = p.z;
-      this.stepPerson(p, dx * pace * dt, dz * pace * dt);
-      for (const c of this.vehicles) {
-        if (distance(c, p) > 3.15) continue;
-        const rx = p.x - c.x,
-          rz = p.z - c.z,
-          across = rx * Math.cos(c.h) + rz * Math.sin(c.h),
-          along = rx * Math.sin(c.h) - rz * Math.cos(c.h);
-        if (Math.abs(across) < 1.38 && Math.abs(along) < 2.57) {
-          p.x = ox;
-          p.z = oz;
-          if (Math.abs(c.speed) > 4 && c.hitWait <= 0) {
-            this.damage(8);
-            c.hitWait = 1.2;
-            c.speed *= 0.35;
-          }
-          break;
+  footPhysics(dt) {
+    const m = this.movement;
+    const forwardInput = (this.down('KeyW', 'ArrowUp') ? 1 : 0) - (this.down('KeyS', 'ArrowDown') ? 1 : 0);
+    const strafe = (this.down('KeyD', 'ArrowRight') ? 1 : 0) - (this.down('KeyA', 'ArrowLeft') ? 1 : 0);
+    const yaw = this.camYaw;
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    this.forward.set(Math.sin(yaw), 0, -Math.cos(yaw));
+    this.right.set(Math.cos(yaw), 0, Math.sin(yaw));
+    this.viewDir.copy(this.forward).multiplyScalar(cp).y = sp;
+    this.physicsInput.move
+      .copy(this.forward)
+      .multiplyScalar(forwardInput)
+      .addScaledVector(this.right, strafe);
+    if (this.physicsInput.move.lengthSq() > 1) this.physicsInput.move.normalize();
+    this.physicsInput.view.copy(this.viewDir);
+    this.physicsInput.slide = this.down('KeyC');
+    this.physicsInput.sprint = this.down('ShiftLeft', 'ShiftRight');
+    this.physicsInput.reel = this.down('KeyE');
+    this.physicsInput.feed = this.down('KeyX');
+
+    if (this.hookRequested) {
+      const aim = this.aimedGrapple();
+      if (aim) m.fireHook(aim);
+      this.hookRequested = false;
+    }
+    if (!this.hookHeld && (m.rope || m.hook)) m.release();
+
+    this.physAcc = Math.min(this.physAcc + dt, 0.1);
+    let steps = 0;
+    while (this.physAcc >= PHYS_STEP && steps < 12) {
+      m.step(this.physicsInput);
+      this.physAcc -= PHYS_STEP;
+      steps++;
+    }
+
+    const cur = m.current;
+    this.player.x = cur.x;
+    this.player.z = cur.z;
+    this.player.h = yaw;
+    const slideEye = this.physicsInput.slide && m.grounded ? 0.34 : 0.69;
+    this.eyeHeight = damp(this.eyeHeight, slideEye, 14, dt);
+    this.tmp.copy(cur);
+    this.tmp.y += this.eyeHeight;
+    this.combat.step(dt, this.tmp, this.viewDir, this.right, this.firing || this.shotRequested);
+    this.shotRequested = false;
+    if (this.pendingDamage > 0) {
+      const amount = this.pendingDamage;
+      this.pendingDamage = 0;
+      this.damage(amount);
+    }
+    this.footSpeed = m.velocity.length();
+    this.footGrounded = m.grounded;
+    const runSpeed = Math.hypot(m.velocity.x, m.velocity.z);
+    this.rifle.pose(
+      dt,
+      runSpeed,
+      m.grounded,
+      this.physicsInput.slide && m.grounded,
+      this.combat.kick,
+      this.firing && this.combat.muzzleFlash,
+      this.combat.reloading ? this.combat.reloadProgress : 0,
+    );
+    for (const c of this.vehicles) {
+      if (distance(c, this.player) > 4.2) continue;
+      const rx = cur.x - c.x;
+      const rz = cur.z - c.z;
+      const across = rx * Math.cos(c.h) + rz * Math.sin(c.h);
+      const along = rx * Math.sin(c.h) - rz * Math.cos(c.h);
+      if (Math.abs(across) < 1.35 && Math.abs(along) < 2.6) {
+        const side = across >= 0 ? 1 : -1;
+        m.push(Math.cos(c.h) * side * 5, 1.2, Math.sin(c.h) * side * 5);
+        if (Math.abs(c.speed) > 4 && c.hitWait <= 0) {
+          c.hitWait = 1.2;
+          c.speed *= 0.5;
+          this.damage(8);
         }
       }
-      this.phase += dt * pace * 2.35;
     }
-    if (this.stepHeight > 0 || this.verticalSpeed > 0) {
-      this.verticalSpeed -= 15.5 * dt;
-      this.stepHeight = Math.max(0, this.stepHeight + this.verticalSpeed * dt);
+    this.aimTarget = this.aimedGrapple();
+    this.drawCable();
+    this.drawSurfaceIndicator();
+    this.combat.draw();
+    if (cur.y < -25) m.reset(this.SPAWN);
+  }
+  aimedGrapple() {
+    const m = this.movement;
+    this.tmp.copy(m.current);
+    this.tmp.y += this.eyeHeight;
+    this.chest.copy(m.current);
+    this.chest.y += ROPE_HEIGHT;
+    return m.surfaceTarget(this.tmp, this.viewDir, this.chest);
+  }
+  drawCable() {
+    const { rope, hook } = this.movement;
+    this.cable.visible = Boolean(rope || hook);
+    if (!this.cable.visible) return;
+    this.tmp.copy(this.movement.current);
+    this.tmp.y += this.eyeHeight;
+    this.tmp.addScaledVector(this.right, -0.29).addScaledVector(this.viewDir, 0.32);
+    this.tmp.y -= 0.22;
+    const anchor = rope
+      ? rope.anchor.position
+      : this.tip.lerpVectors(hook.origin, hook.anchor.position, hook.progress);
+    const distance = this.tmp.distanceTo(anchor);
+    const sag = rope ? Math.min(8, Math.sqrt(Math.max(0, rope.length ** 2 - distance ** 2)) * 0.45) : 0;
+    for (let index = 0; index < this.ropeAttribute.count; index++) {
+      const fraction = index / (this.ropeAttribute.count - 1);
+      this.target.lerpVectors(this.tmp, anchor, fraction);
+      this.target.y -= 4 * sag * fraction * (1 - fraction);
+      this.ropeAttribute.setXYZ(index, this.target.x, this.target.y, this.target.z);
     }
-    if (this.equipment && !len) p.h += angleDelta(p.h, this.camYaw) * Math.min(1, dt * 14);
-    p.model.root.position.set(p.x, (this.city.sidewalk(p.x, p.z) ? 0.138 : 0) + this.stepHeight, p.z);
-    p.model.root.rotation.y = -p.h;
-    posePerson(
-      p.model,
-      this.phase,
-      pace,
-      this.attackAnim > 0 ? Math.sin((1 - this.attackAnim / 0.28) * Math.PI) : 0,
-    );
-    p.model.emitter.visible = this.equipment === 1;
-    if (p.model.emitter.visible) p.model.arms[1].rotation.x = 1.16 + this.attackAnim * 1.52;
-    if (this.down('KeyJ', 'Attack')) this.attack();
+    this.ropeAttribute.needsUpdate = true;
+    this.cable.material.color.setHex(!rope || rope.tension > 0.015 ? 0xffd18e : 0x68b8b7);
+  }
+  drawSurfaceIndicator() {
+    const { rope, hook } = this.movement;
+    const grapple = rope ?? hook;
+    const surface = grapple ? grapple.anchor : this.aimTarget;
+    this.surfaceIndicator.visible = Boolean(surface?.surfaceNormal);
+    if (!this.surfaceIndicator.visible) return;
+    this.surfaceIndicator.position.copy(surface.position);
+    this.surfaceIndicator.quaternion.setFromUnitVectors(this.indicatorForward, surface.surfaceNormal);
+    this.surfaceIndicator.material.color.setHex(grapple ? 0xffd18e : 0x64ffd9);
+  }
+  updateFootCamera(dt, snap = false) {
+    const m = this.movement;
+    const cur = m.current;
+    const yaw = this.camYaw;
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    this.forward.set(Math.sin(yaw), 0, -Math.cos(yaw));
+    this.right.set(Math.cos(yaw), 0, Math.sin(yaw));
+    this.viewDir.set(Math.sin(yaw) * cp, sp, -Math.cos(yaw) * cp);
+    const speed = m.velocity.length();
+    this.camera.position.set(cur.x, cur.y + this.eyeHeight, cur.z);
+    this.camLook.copy(this.camera.position).add(this.viewDir);
+    this.camera.lookAt(this.camLook);
+    const fov = damp(this.camera.fov, 69 + Math.min(speed * 0.32, 13), 5, dt);
+    if (Math.abs(this.camera.fov - fov) > 0.02) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.updateMatrixWorld();
+  }
+  look(dx, dy, sensitivity = 0.0026) {
+    if (this.car !== null) return;
+    this.camYaw = (this.camYaw + dx * sensitivity) % (Math.PI * 2);
+    this.pitch = clamp(this.pitch - dy * sensitivity, -1.45, 1.45);
   }
   opponent(pulse) {
     const p = this.player,
@@ -681,6 +900,33 @@ export class Game {
     }
     return target;
   }
+  panicNearby(radius) {
+    for (const p of this.people) {
+      if (p.hp > 0 && distance(p, this.player) < radius) p.panic = Math.max(p.panic, 3.5 + this.rng() * 2);
+    }
+  }
+  shootPerson(person, damage, direction, headshot) {
+    if (!person || person.hp <= 0) return;
+    person.hp = Math.max(0, person.hp - damage);
+    person.panic = 8;
+    person.hitWait = Math.max(person.hitWait, 1.5);
+    person.stun = Math.max(person.stun, person.hp <= 0 ? 9999 : 1.35);
+    this.stepPerson(person, direction.x * 0.45, direction.z * 0.45);
+    this.sound.fx('impact');
+    if (!person.alerted) {
+      person.alerted = true;
+      if (person.officer) this.crime(1.25, 'Officer engaged');
+      else this.crime(0.65, headshot ? 'Pedestrian shot' : 'Shots fired');
+    }
+    if (person.hp <= 0) {
+      if (person.officer) {
+        this.crime(1.5, 'Officer down');
+      } else if (person.alerted) {
+        this.crime(0.6, 'Pedestrian down');
+      }
+    }
+    this.panicNearby(24);
+  }
   attack() {
     if (this.attackWait > 0 || this.paused) return;
     if (this.car) {
@@ -689,38 +935,8 @@ export class Game {
       for (const p of this.people) if (!p.officer && distance(p, this.car) < 11) p.panic = 2.5;
       return;
     }
-    const p = this.player,
-      pulse = this.equipment === 1,
-      range = pulse ? 18 : 2.45;
-    this.attackWait = pulse ? 0.54 : 0.38;
-    this.attackAnim = 0.28;
-    const target = this.opponent(pulse);
-    if (pulse) p.h = this.camYaw;
-    if (target) {
-      p.h = Math.atan2(target.x - p.x, p.z - target.z);
-      target.stun = pulse ? 4.7 : 2.6;
-      target.panic = 6;
-      this.stepPerson(target, Math.sin(p.h) * 0.57, -Math.cos(p.h) * 0.57);
-      this.crime(target.officer ? 1.15 : 0.66, target.officer ? 'Officer engaged' : 'Street disturbance');
-    }
-    if (pulse) {
-      const start = vec(p.x + Math.sin(p.h) * 0.45, 1.25 + this.stepHeight, p.z - Math.cos(p.h) * 0.45);
-      let d = target ? distance(p, target) : range;
-      while (d > 1 && !this.city.sight(p, { x: p.x + Math.sin(p.h) * d, z: p.z - Math.cos(p.h) * d }))
-        d -= 0.65;
-      const end = vec(p.x + Math.sin(p.h) * d, 1.15, p.z - Math.cos(p.h) * d),
-        dif = end.clone().sub(start);
-      const mesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.032, 0.065, dif.length(), 6),
-        new THREE.MeshBasicMaterial({ color: 0x9effe7, transparent: true }),
-      );
-      mesh.position.copy(start).lerp(end, 0.5);
-      mesh.quaternion.setFromUnitVectors(vec(0, 1, 0), dif.normalize());
-      this.scene.add(mesh);
-      this.effects.push({ mesh, life: 0.17 });
-      this.sound.fx('pulse');
-      if (!target) this.crime(0.24, 'Public disturbance');
-    } else this.sound.fx('impact');
+    this.shotRequested = true;
+    this.attackWait = 0.16;
   }
   nextTraffic(v) {
     const n = v.node,
@@ -902,6 +1118,10 @@ export class Game {
     });
   }
   orbit(dx, dy) {
+    if (this.car === null) {
+      this.look(dx, dy, 0.004);
+      return;
+    }
     this.camYaw += dx * 0.006;
     this.camPitch = clamp(this.camPitch + dy * 0.013, -0.97, 4.0);
     this.orbitTime = 3.25;
@@ -914,6 +1134,10 @@ export class Game {
     this.notify('Camera', this.car ? ['Chase view', 'Wide view', 'Close view'][this.camMode] : 'Centered');
   }
   updateCamera(dt, snap = false) {
+    if (!this.car) {
+      this.updateFootCamera(dt, snap);
+      return;
+    }
     const p = this.pos,
       driving = !!this.car,
       vel = driving ? Math.abs(p.speed) : 0;
@@ -973,21 +1197,22 @@ export class Game {
   }
   action(code) {
     if (code === 'KeyF') this.interact();
-    if (code === 'KeyC') this.changeCamera();
+    if (code === 'KeyC' && this.car) this.changeCamera();
     if (code === 'KeyH' && this.car) this.attack();
     if (code === 'KeyR') {
-      this.sound.radio = !this.sound.radio;
-      this.save();
-      this.notify(
-        this.sound.radio ? 'Dusk FM  ·  98.6' : 'Radio off',
-        this.sound.radio ? 'Port Sable after-hours radio' : '',
-      );
+      if (this.car) {
+        this.sound.radio = !this.sound.radio;
+        this.save();
+        this.notify(
+          this.sound.radio ? 'Dusk FM  ·  98.6' : 'Radio off',
+          this.sound.radio ? 'Port Sable after-hours radio' : '',
+        );
+      } else {
+        this.combat.reload();
+      }
     }
-    if (!this.car && (code === 'KeyQ' || code === 'Digit1' || code === 'Digit2')) {
-      this.equipment = code === 'Digit1' ? 0 : code === 'Digit2' ? 1 : 1 - this.equipment;
-      this.notify('Equipped', this.equipment ? 'Pulse stunner' : 'Fists');
-    }
-    if (!this.car && code === 'Space' && this.stepHeight === 0) this.verticalSpeed = 5.0;
+    if (code === 'Space' && !this.car) this.movement.queueJump();
+    if (code === 'KeyX' && !this.car) this.movement.slacken();
     if (code === 'Attack' || code === 'KeyJ') this.attack();
   }
   update(dt) {
@@ -1000,7 +1225,7 @@ export class Game {
     this.attackAnim = Math.max(0, this.attackAnim - dt);
     this.routeTime -= dt;
     if (this.car) this.drive(dt);
-    else this.foot(dt);
+    else this.footPhysics(dt);
     for (const c of this.vehicles) {
       c.hitWait = Math.max(0, c.hitWait - dt);
       if (c.mode === 'traffic') this.trafficUpdate(c, dt);
@@ -1008,6 +1233,7 @@ export class Game {
       c.model.root.visible = distance(c, this.pos) < 133;
       if (c.model.root.visible) this.updateCarModel(c, dt);
     }
+    this.city.update?.(dt, this.time);
     this.peopleUpdate(dt);
     this.heatUpdate(dt);
     this.jobUpdate();

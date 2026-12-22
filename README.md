@@ -1,6 +1,6 @@
 # Afterdark — Port Sable
 
-A single-player Three.js arcade sandbox. You start behind the wheel of a Vesper GT on Marlow Avenue. Follow the amber marker for the first courier job, or leave the car and explore.
+A single-player Three.js arcade sandbox. You start on foot on Marlow Avenue with a Rappel rifle and grapple hook (Rapier physics), with your Vesper GT parked nearby. Grapple onto the buildings, shoot rogue drones, pedestrians, and police, reload with R, jump into the car, and follow the amber marker for courier jobs.
 
 ## Run
 
@@ -20,11 +20,13 @@ Open the local address printed by Vite. `npm run build` makes a production build
 | Drive or walk                                 | WASD or arrow keys |
 | Handbrake / jump on foot                      | Space              |
 | Enter or exit a nearby vehicle                | F                  |
-| Sprint on foot                                | Shift              |
-| Attack on foot / sound the horn while driving | Click or J         |
-| Switch between fists and the pulse stunner    | Q or 1 / 2         |
-| Look around                                   | Drag the game view |
-| Change camera / toggle car radio              | C / R              |
+| Sprint / slide on foot                        | Shift / C          |
+| Aim on foot                                   | Click to lock mouse, or drag |
+| Fire the grapple (hold, then release to fly)  | Right mouse        |
+| Reel in / add slack while grappling           | E / X              |
+| Fire the rifle / sound the horn while driving | Left mouse or J    |
+| Reload the rifle (50-round magazine)          | R                  |
+| Change camera / toggle car radio (driving)    | C / R              |
 | City map / pause / controls                   | M / Esc / ?        |
 
 The map supports custom waypoints. Taking someone else's vehicle, hitting pedestrians, or fighting can draw a police response. Break contact to clear your wanted stars. Stop at Mercury Motor Works, marked **G**, for repairs when the pursuit is over.
