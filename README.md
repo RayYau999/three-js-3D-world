@@ -37,7 +37,7 @@ On foot, hold Left Ctrl to crouch. If you crouch while running, you slide and lo
 
 ## Team PvP
 
-Open **Esc → Settings → Play mode → PvP**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room** and shares the six-character **Room ID**. Guests enter that ID and choose **Join room**. Once connected, choose **Enter match**. Both teams have two slots; if the team you want is full, select the other team or choose **Either team**.
+Open **Esc → Settings → Play mode → PvP**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room**, shares the six-character **Room ID**, then chooses **Enter match**. Guests enter that ID and choose **Join room**; they'll enter the match automatically once connected. Click the scene to aim with the mouse. Both teams have two slots; if the team you want is full, select the other team or choose **Either team**.
 
 All players must connect to the **same running room server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
 

@@ -219,28 +219,41 @@ async function start() {
   renderer.render(scene, camera);
   document.getElementById('boot').remove();
   canvas.focus({ preventScroll: true });
-  let previous = performance.now(),
+  const gameStep = 1 / 60;
+  let previousFrame = performance.now(),
+    previousUpdate = previousFrame,
     accumulator = 0,
     paintedPause = false;
-  const frame = (now) => {
-    requestAnimationFrame(frame);
-    const dt = Math.min(0.12, Math.max(0, (now - previous) / 1000));
-    previous = now;
+  const advanceGame = (now) => {
+    const dt = Math.min(0.12, Math.max(0, (now - previousUpdate) / 1000));
+    previousUpdate = now;
     if (game.paused && !game.duel) {
       game.update(0);
+      accumulator = 0;
+      return;
+    }
+    accumulator += dt;
+    while (accumulator >= gameStep) {
+      game.update(gameStep);
+      accumulator -= gameStep;
+    }
+  };
+  // An active guest can drive the simulation while the host's animation frames are suspended.
+  hud.onBackgroundInput = () => advanceGame(performance.now());
+
+  const frame = (now) => {
+    requestAnimationFrame(frame);
+    const dt = Math.min(0.12, Math.max(0, (now - previousFrame) / 1000));
+    previousFrame = now;
+    advanceGame(performance.now());
+    if (game.paused && !game.duel) {
       if (!paintedPause) {
         renderer.render(scene, camera);
         paintedPause = true;
       }
-      accumulator = 0;
       return;
     }
     paintedPause = false;
-    accumulator += dt;
-    while (accumulator >= 1 / 60) {
-      game.update(1 / 60);
-      accumulator -= 1 / 60;
-    }
     hud.update(dt);
     positionSun(game.pos);
     renderer.render(scene, camera);

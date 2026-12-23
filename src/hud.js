@@ -323,7 +323,8 @@ export class HUD {
     this.lobby = createPeerLobby(this.lobbyPanel, {
       onReady: (role, slot) => {
         game.startDuel(role, slot, this.lobby.send);
-        this.open('settings');
+        if (role === 'host') this.open('settings');
+        else this.close({ capturePointer: false });
       },
       onPeerJoin: (slot) => game.duel?.addPlayer(slot),
       onPeerLeave: (slot) => game.duel?.removePlayer(slot),
@@ -331,7 +332,10 @@ export class HUD {
         game.stopDuel();
         if (game.playMode === 'pvp') this.open('settings');
       },
-      onMessage: (packet, slot) => game.duel?.receive(packet, slot),
+      onMessage: (packet, slot) => {
+        game.duel?.receive(packet, slot);
+        if (packet?.type === 'input' && game.duel?.host && document.hidden) this.onBackgroundInput?.();
+      },
     });
     this.overlay.addEventListener('change', (e) => {
       if (e.target.id !== 'play-mode') return;
@@ -450,7 +454,7 @@ export class HUD {
     this.overlay.hidden = false;
     this.renderMenu();
   }
-  close() {
+  close({ capturePointer = true } = {}) {
     const g = this.game;
     g.menu = '';
     g.paused = false;
@@ -463,7 +467,7 @@ export class HUD {
     this.update(0, true);
     const canvas = get('scene');
     canvas.focus({ preventScroll: true });
-    if (g.car === null) {
+    if (capturePointer && g.car === null) {
       try {
         const request = canvas.requestPointerLock?.();
         request?.catch?.(() => {});
