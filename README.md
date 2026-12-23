@@ -37,9 +37,11 @@ On foot, hold Left Ctrl to crouch. If you crouch while running, you slide and lo
 
 ## Team PvP
 
-Open **Esc → Settings → Play mode → PvP**. The host creates one invite at a time. Each guest pastes their invite and chooses **Join with invite**, then sends their reply back. The host pastes that reply, chooses **Accept reply**, and repeats for the next guest. Anyone connected can choose **Enter match**; you can play with two, three, or four players. The lobby uses direct WebRTC connections, which can fail on networks that block them.
+Open **Esc → Settings → Play mode → PvP**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room** and shares the six-character **Room ID**. Guests enter that ID and choose **Join room**. Once connected, choose **Enter match**. Both teams have two slots; if the team you want is full, select the other team or choose **Either team**.
 
-The host and second guest are **Blue Team** and spawn side by side on **Orchard Avenue in Civic Center**. The first and third guests are **Red Team** and spawn side by side on **Ash Street in Ironworks**. Each player returns to the same fixed spot when they respawn. The city map marks the two spawn areas.
+All players must connect to the **same running game server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. Serving only the static `dist/` files does not provide room lookup. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
+
+**Blue Team** spawns side by side on **Orchard Avenue in Civic Center**. **Red Team** spawns side by side on **Ash Street in Ironworks**. Each player returns to the same fixed spot when they respawn. Open **M** for the city map: the white arrow is you, and Blue and Red arrows show the other players' live positions and facing directions.
 
 Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Teal targets earn **1 point** for the shooter and their team per hit. Hitting an enemy deducts **5 points** from that player and their team. Friendly fire is off. Players drop a medkit where they fall; walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
 

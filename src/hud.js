@@ -3,7 +3,9 @@ import { clamp, distance } from './geometry.js';
 import { district, streetName, STREETS, ROAD, EDGE, GARAGE } from './city.js';
 import { cars } from './models.js';
 import { createPeerLobby } from './peer.js';
-import { MATCH_SIZE, TEAM_SPAWNS } from './duel.js';
+import { MATCH_SIZE, ROOM_ID_LENGTH, TEAM_SPAWNS } from './teams.js';
+
+const teamColors = { Blue: '#78b9ff', Red: '#f58a7f' };
 
 const paths = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 6.5v5.8l3.8 2.2"/>',
@@ -207,8 +209,8 @@ function mapPaint(canvas, game, full) {
     marker(game.objective, '#f9be64', '•', !game.waypoint);
     if (game.waypoint) marker(game.waypoint, '#92ded0', '×', true);
   } else {
-    marker(TEAM_SPAWNS[0], '#78b9ff', 'B');
-    marker(TEAM_SPAWNS[1], '#f58a7f', 'R');
+    marker(TEAM_SPAWNS[0], teamColors.Blue, 'B');
+    marker(TEAM_SPAWNS[1], teamColors.Red, 'R');
   }
   for (const car of game.duel ? [] : game.vehicles) {
     if (car.mode !== 'police' || car.hp <= 0) continue;
@@ -235,24 +237,31 @@ function mapPaint(canvas, game, full) {
       c.fillText(label, ...point(x, z));
     c.shadowBlur = 0;
   }
-  const [px, py] = point(game.pos.x, game.pos.z);
-  c.save();
-  c.translate(px, py);
-  c.rotate(game.pos.h);
-  c.shadowBlur = 4;
-  c.shadowColor = '#141c22';
-  c.fillStyle = '#f7f1df';
-  c.strokeStyle = '#202b2c';
-  c.lineWidth = 2;
-  c.beginPath();
-  c.moveTo(0, -8);
-  c.lineTo(6, 7);
-  c.lineTo(0, 4.2);
-  c.lineTo(-6, 7);
-  c.closePath();
-  c.stroke();
-  c.fill();
-  c.restore();
+  const playerMarker = (pose, color) => {
+    const [px, py] = point(pose.x, pose.z);
+    if (px < -8 || py < -8 || px > w + 8 || py > h + 8) return;
+    c.save();
+    c.translate(px, py);
+    c.rotate(pose.h);
+    c.shadowBlur = 4;
+    c.shadowColor = '#141c22';
+    c.fillStyle = color;
+    c.strokeStyle = '#202b2c';
+    c.lineWidth = 2;
+    c.beginPath();
+    c.moveTo(0, -8);
+    c.lineTo(6, 7);
+    c.lineTo(0, 4.2);
+    c.lineTo(-6, 7);
+    c.closePath();
+    c.stroke();
+    c.fill();
+    c.restore();
+  };
+  if (game.duel) {
+    for (const player of game.duel.mapPlayers) playerMarker(player, teamColors[player.team]);
+  }
+  playerMarker(game.pos, '#f7f1df');
   if (!full) {
     const g = c.createLinearGradient(0, 0, 0, h);
     g.addColorStop(0, 'rgba(9,16,19,.20)');
@@ -303,26 +312,22 @@ export class HUD {
     this.lobbyPanel = document.createElement('div');
     this.lobbyPanel.className = 'pvp-lobby';
     this.lobbyPanel.innerHTML = `
-      <p id="pvp-status" role="status">No peer connected.</p>
-      <label for="pvp-input">Invite or reply from your friend</label>
-      <textarea id="pvp-input" rows="2" spellcheck="false"></textarea>
-      <div class="pvp-actions"><button id="pvp-host">Create invite</button><button id="pvp-join">Join with invite</button>
-        <button id="pvp-connect" disabled>Accept reply</button></div>
-      <label for="pvp-output">Your invite or reply</label>
-      <textarea id="pvp-output" rows="2" readonly></textarea>
-      <div class="pvp-actions"><button id="pvp-copy" disabled>Copy code</button><button id="pvp-leave" disabled>Leave match</button></div>`;
+      <label class="play-mode-row" for="pvp-team">Team <select id="pvp-team">
+        <option value="Any">Either team</option><option value="Blue">Blue · Civic Center</option>
+        <option value="Red">Red · Ironworks</option></select></label>
+      <label class="play-mode-row" for="pvp-input">Room ID <input id="pvp-input" type="text" placeholder="${ROOM_ID_LENGTH}-character ID"
+        maxlength="${ROOM_ID_LENGTH}" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <div class="pvp-actions"><button id="pvp-host">Create room</button><button id="pvp-join">Join room</button>
+        <button id="pvp-copy" disabled>Copy room ID</button><button id="pvp-leave" disabled>Leave room</button></div>
+      <p id="pvp-status" role="status">No room joined.</p>`;
     this.lobby = createPeerLobby(this.lobbyPanel, {
-      onConnect: (role, slot) => {
-        const openingMatch = !game.duel;
-        if (openingMatch) game.startDuel(role, role === 'host' ? 0 : slot, this.lobby.send);
-        if (role === 'host') game.duel.addPlayer(slot);
-        if (openingMatch) this.open('settings');
+      onReady: (role, slot) => {
+        game.startDuel(role, slot, this.lobby.send);
+        this.open('settings');
       },
-      onDisconnect: (role, slot, remaining) => {
-        if (role === 'host' && remaining > 0) {
-          game.duel?.removePlayer(slot);
-          return;
-        }
+      onPeerJoin: (slot) => game.duel?.addPlayer(slot),
+      onPeerLeave: (slot) => game.duel?.removePlayer(slot),
+      onClose: () => {
         game.stopDuel();
         if (game.playMode === 'pvp') this.open('settings');
       },
@@ -502,13 +507,15 @@ export class HUD {
           </div>
           <div class="atlas-body">
             <div class="atlas-canvas">
-              <canvas id="atlas" aria-label="Click the city map to set a waypoint"></canvas>
+               <canvas id="atlas" aria-label="${g.duel ? 'City map with live team and opponent positions' : 'Click the city map to set a waypoint'}"></canvas>
               <span class="atlas-n">N ↑</span><span class="map-scale">━━ &nbsp; 50 M</span>
             </div>
             <aside class="map-info">
               <span class="overline">CURRENT DISTRICT</span><h3>${district(g.pos)}</h3>
               <span class="map-street">${streetName(g.pos)}</span><hr/>
-               ${g.duel ? `<span class="overline amber">PVP</span><h4>${g.duel.score}</h4><p>Blue · Red</p><p>B — Civic Center<br>R — Ironworks</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
+               ${g.duel ? `<span class="overline amber">PVP</span><h4 id="atlas-score">${g.duel.score}</h4><p>Blue · Red</p>
+               <div class="legend"><span><b>➤</b>You</span><span><b class="team-blue">➤</b>Blue player</span><span><b class="team-red">➤</b>Red player</span></div>
+               <p>B — Civic Center spawn<br>R — Ironworks spawn</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
                <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
                <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>`}
             </aside>
@@ -558,8 +565,15 @@ export class HUD {
   }
   update(dt, force = false) {
     const g = this.game;
-    if (g.paused) return;
     this.elapsed += dt;
+    if (g.paused) {
+      if (g.duel && g.menu === 'map' && (force || this.elapsed >= 0.085)) {
+        this.elapsed = 0;
+        mapPaint(get('atlas'), g, true);
+        get('atlas-score').textContent = g.duel.score;
+      }
+      return;
+    }
     if (this.noticeTimer > 0) {
       this.noticeTimer -= dt;
       if (this.noticeTimer <= 0) get('notice').className = '';

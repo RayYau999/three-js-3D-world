@@ -39,6 +39,7 @@ function controls(game, hud) {
   let locked = false;
   let wasLocked = false;
   window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Escape' && e.target instanceof Element && e.target.closest('input, select, textarea')) return;
     if (e.altKey || e.metaKey || (e.ctrlKey && e.code !== 'ControlLeft' && !game.keys.has('ControlLeft'))) return;
     if (['Escape', 'KeyP', 'KeyM', 'Slash', 'F1'].includes(e.code)) {
       e.preventDefault();

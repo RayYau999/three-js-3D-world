@@ -749,7 +749,7 @@ kbd {
   font-size: 13px;
 }
 .play-mode-row select,
-.pvp-lobby textarea,
+.play-mode-row input,
 .pvp-actions button {
   background: #131c22;
   border: 1px solid #cdd8ce34;
@@ -766,11 +766,10 @@ kbd {
   color: var(--teal);
   min-height: 2em;
 }
-.pvp-lobby textarea {
-  display: block;
-  width: 100%;
-  margin: 4px 0 7px;
-  resize: vertical;
+.pvp-lobby input {
+  max-width: 13em;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
 }
 .pvp-actions {
   display: flex;
@@ -782,6 +781,8 @@ kbd {
   opacity: 0.45;
   cursor: default;
 }
+.legend .team-blue { color: #78b9ff; }
+.legend .team-red { color: #f58a7f; }
 .menu-brand .brand-mark {
   width: 26px;
   height: 22px;

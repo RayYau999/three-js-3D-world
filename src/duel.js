@@ -2,16 +2,7 @@ import * as THREE from 'three';
 import { createMovement, ROPE_HEIGHT, STEP } from './physics.js';
 import { FIRE_INTERVAL, MAGAZINE_SIZE, RELOAD_TIME, SHOT_RANGE } from './combat.js';
 import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
-
-export const MATCH_SIZE = 4;
-// Invite slots alternate teams so the first guest always plays against the host.
-export const TEAM_SPAWNS = [
-  { x: 141.8, z: -164, yaw: Math.PI },
-  { x: -74.2, z: 168, yaw: 0 },
-  { x: 146.2, z: -164, yaw: Math.PI },
-  { x: -69.8, z: 168, yaw: 0 },
-];
-export const teamForSlot = (slot) => slot % 2 === 0 ? 'Blue' : 'Red';
+import { MATCH_SIZE, TEAM_SPAWNS, teamForSlot } from './teams.js';
 
 const DAMAGE = { head: 5, body: 3, legs: 1 };
 const TARGET_HP = 4;
@@ -478,6 +469,11 @@ export function createDuel({ role, slot, scene, world, movement, spawn, send, on
     get points() { return local.points; },
     get score() { return `${score[0]} · ${score[1]}`; },
     get playerCount() { return players.filter(Boolean).length; },
+    get mapPlayers() {
+      return players.filter((player) => player && player !== local).map(({ id, motion, yaw }) => ({
+        x: motion.current.x, z: motion.current.z, h: yaw, team: teamForSlot(id),
+      }));
+    },
     get ammo() { return local.ammo; },
     get magazine() { return MAGAZINE_SIZE; },
     get reloading() { return local.reload > 0; },
