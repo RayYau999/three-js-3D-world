@@ -3,6 +3,7 @@ import { clamp, distance } from './geometry.js';
 import { district, streetName, STREETS, ROAD, EDGE, GARAGE } from './city.js';
 import { cars } from './models.js';
 import { createPeerLobby } from './peer.js';
+import { MATCH_SIZE, TEAM_SPAWNS } from './duel.js';
 
 const paths = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 6.5v5.8l3.8 2.2"/>',
@@ -205,6 +206,9 @@ function mapPaint(canvas, game, full) {
     marker(GARAGE, '#8dcfc0', 'G');
     marker(game.objective, '#f9be64', '•', !game.waypoint);
     if (game.waypoint) marker(game.waypoint, '#92ded0', '×', true);
+  } else {
+    marker(TEAM_SPAWNS[0], '#78b9ff', 'B');
+    marker(TEAM_SPAWNS[1], '#f58a7f', 'R');
   }
   for (const car of game.duel ? [] : game.vehicles) {
     if (car.mode !== 'police' || car.hp <= 0) continue;
@@ -308,15 +312,21 @@ export class HUD {
       <textarea id="pvp-output" rows="2" readonly></textarea>
       <div class="pvp-actions"><button id="pvp-copy" disabled>Copy code</button><button id="pvp-leave" disabled>Leave match</button></div>`;
     this.lobby = createPeerLobby(this.lobbyPanel, {
-      onConnect: (role) => {
-        game.startDuel(role, this.lobby.send);
-        this.open('settings');
+      onConnect: (role, slot) => {
+        const openingMatch = !game.duel;
+        if (openingMatch) game.startDuel(role, role === 'host' ? 0 : slot, this.lobby.send);
+        if (role === 'host') game.duel.addPlayer(slot);
+        if (openingMatch) this.open('settings');
       },
-      onDisconnect: () => {
+      onDisconnect: (role, slot, remaining) => {
+        if (role === 'host' && remaining > 0) {
+          game.duel?.removePlayer(slot);
+          return;
+        }
         game.stopDuel();
         if (game.playMode === 'pvp') this.open('settings');
       },
-      onMessage: (packet) => game.duel?.receive(packet),
+      onMessage: (packet, slot) => game.duel?.receive(packet, slot),
     });
     this.overlay.addEventListener('change', (e) => {
       if (e.target.id !== 'play-mode') return;
@@ -475,7 +485,7 @@ export class HUD {
         <button class="icon-btn" data-action="${closeAction}" aria-label="Close settings">${icon('cross')}</button></div>
         <div class="menu-rows"><label class="play-mode-row" for="play-mode">Play mode <select id="play-mode">
         <option value="single" ${g.playMode === 'single' ? 'selected' : ''}>Single player</option>
-        <option value="pvp" ${g.playMode === 'pvp' ? 'selected' : ''}>PvP · two players</option></select></label>
+        <option value="pvp" ${g.playMode === 'pvp' ? 'selected' : ''}>PvP · up to four players</option></select></label>
         ${button('sound', g.sound.muted ? 'mute' : 'sound', 'Game audio', g.sound.muted ? 'OFF' : 'ON')}
         ${button('radio', 'radio', 'Dusk FM · 98.6', g.sound.radio ? 'ON' : 'OFF')}</div>
         <div id="lobby-slot"></div>${g.duel ? `<button class="primary-row" data-action="close">${icon('play', 17)} Enter match ${icon('arrow', 18)}</button>` : ''}</section>`;
@@ -498,7 +508,7 @@ export class HUD {
             <aside class="map-info">
               <span class="overline">CURRENT DISTRICT</span><h3>${district(g.pos)}</h3>
               <span class="map-street">${streetName(g.pos)}</span><hr/>
-               ${g.duel ? `<span class="overline amber">PVP</span><h4>${g.duel.score}</h4><p>You · Opponent</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
+               ${g.duel ? `<span class="overline amber">PVP</span><h4>${g.duel.score}</h4><p>Blue · Red</p><p>B — Civic Center<br>R — Ironworks</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
                <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
                <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>`}
             </aside>
@@ -578,17 +588,17 @@ export class HUD {
       `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
     );
     this.set('cash', cash(g.money));
-    this.set('play-label', g.duel ? 'PVP' : 'FREE ROAM');
+    this.set('play-label', g.duel ? `${g.duel.team.toUpperCase()} TEAM` : 'FREE ROAM');
     this.set('health', Math.ceil(g.duel?.health ?? g.health));
     this.set('heat-label', g.duel ? 'PVP' : g.searching ? 'SEARCH' : 'HEAT');
     get('stars').hidden = Boolean(g.duel);
     this.starEls.forEach((star, i) => star.classList.toggle('on', i < g.heat));
     get('stars').classList.toggle('searching', g.searching);
     this.set('job-label', g.duel ? 'PVP SCORE' : 'STREET JOB');
-    this.set('job-num', g.duel ? 'LIVE' : String((g.completed % 3) + 1).padStart(2, '0'));
+    this.set('job-num', g.duel ? `${g.duel.playerCount}/${MATCH_SIZE}` : String((g.completed % 3) + 1).padStart(2, '0'));
     this.set('job-name', g.duel?.score ?? g.job.name);
-    this.set('job-text', g.duel ? 'You · Opponent' : g.jobStage ? g.job.last : g.job.first);
-    this.set('job-range', g.duel ? '+1 target hit / −5 points to opponent on hit' : meters(dist));
+    this.set('job-text', g.duel ? 'Blue · Red' : g.jobStage ? g.job.last : g.job.first);
+    this.set('job-range', g.duel ? `Your points: ${g.duel.points}` : meters(dist));
     this.set('dest-dist', meters(dist));
     this.set('district', district(p));
     this.set('street', streetName(p));

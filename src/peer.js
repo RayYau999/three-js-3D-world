@@ -1,9 +1,12 @@
+import { MATCH_SIZE, teamForSlot } from './duel.js';
+
 function parseCode(text, type) {
   const code = JSON.parse(text.trim());
-  if (code?.type !== type || typeof code.sdp !== 'string' || !code.sdp.startsWith('v=0')) {
-    throw new Error(`Paste a valid ${type === 'offer' ? 'invite' : 'reply'} code.`);
+  if (code?.type !== type || typeof code.sdp !== 'string' || !code.sdp.startsWith('v=0') ||
+    !Number.isInteger(code.slot) || code.slot < 1 || code.slot >= MATCH_SIZE) {
+    throw new Error(`Paste a valid Port Sable ${type === 'offer' ? 'invite' : 'reply'} code.`);
   }
-  return { type, sdp: code.sdp };
+  return code;
 }
 
 export function createPeerLobby(root, { onConnect, onDisconnect, onMessage }) {
@@ -16,135 +19,179 @@ export function createPeerLobby(root, { onConnect, onDisconnect, onMessage }) {
   const input = element('input');
   const output = element('output');
   const status = element('status');
-  let connection = null;
-  let channel = null;
+  const peers = new Map();
+  let pending = null;
   let role = null;
-  let connected = false;
 
-  function close(message) {
-    const wasConnected = connected;
-    connected = false;
-    const oldChannel = channel;
-    const oldConnection = connection;
-    channel = connection = role = null;
-    oldChannel?.close();
-    oldConnection?.close();
-    hostButton.disabled = joinButton.disabled = false;
-    connectButton.disabled = leaveButton.disabled = copyButton.disabled = true;
-    output.value = '';
-    status.textContent = message;
-    if (wasConnected) onDisconnect();
+  function connectedCount() {
+    return [...peers.values()].filter((peer) => peer.connected).length;
   }
 
-  function bindChannel(session, dataChannel) {
-    channel = dataChannel;
-    dataChannel.addEventListener('open', () => {
-      if (connection !== session) return;
-      connected = true;
-      connectButton.disabled = true;
-      status.textContent = `Connected as ${role}. Both players can enter the duel.`;
-      onConnect(role);
+  function refresh(message) {
+    hostButton.disabled = role === 'guest' || Boolean(pending) || peers.size >= MATCH_SIZE - 1;
+    joinButton.disabled = role !== null;
+    connectButton.disabled = role !== 'host' || !pending?.canAccept;
+    leaveButton.disabled = role === null;
+    copyButton.disabled = !output.value;
+    const count = role === 'host' ? ` (${1 + connectedCount()}/${MATCH_SIZE} connected)` : '';
+    status.textContent = `${message}${count}`;
+  }
+
+  function drop(peer, message) {
+    if (peers.get(peer.slot) !== peer) return;
+    const previousRole = role;
+    peers.delete(peer.slot);
+    if (pending === peer) {
+      pending = null;
+      output.value = '';
+    }
+    if (peers.size === 0) role = null;
+    peer.channel?.close();
+    peer.connection.close();
+    refresh(message);
+    if (peer.connected) onDisconnect(previousRole, peer.slot, connectedCount());
+  }
+
+  function close() {
+    const previousRole = role;
+    const wasConnected = connectedCount() > 0;
+    const previousPeers = [...peers.values()];
+    peers.clear();
+    pending = role = null;
+    for (const peer of previousPeers) {
+      peer.channel?.close();
+      peer.connection.close();
+    }
+    output.value = '';
+    refresh('No peer connected.');
+    if (wasConnected) onDisconnect(previousRole, null, 0);
+  }
+
+  function bindChannel(peer, channel) {
+    if (peers.get(peer.slot) !== peer) return;
+    peer.channel = channel;
+    channel.addEventListener('open', () => {
+      if (peers.get(peer.slot) !== peer) return;
+      peer.connected = true;
+      pending = null;
+      output.value = '';
+      input.value = '';
+      if (role === 'host') {
+        refresh(connectedCount() === MATCH_SIZE - 1 ? 'Match full. All players can enter.' :
+          'Player connected. Create another invite or enter the match.');
+      } else {
+        refresh(`Connected to the host. You are on ${teamForSlot(peer.slot)} Team.`);
+      }
+      onConnect(role, peer.slot);
     });
-    dataChannel.addEventListener('message', ({ data }) => {
-      if (connection !== session || typeof data !== 'string' || data.length > 24000) return;
+    channel.addEventListener('message', ({ data }) => {
+      if (peers.get(peer.slot) !== peer || typeof data !== 'string' || data.length > 24000) return;
       let packet;
       try { packet = JSON.parse(data); } catch { return; }
-      onMessage(packet);
+      onMessage(packet, peer.slot);
     });
-    dataChannel.addEventListener('close', () => {
-      if (connection === session) close('The peer left. You can play solo or start another duel.');
-    });
+    channel.addEventListener('close', () => drop(peer, 'A player disconnected.'));
   }
 
-  function start(nextRole) {
-    const session = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-    connection = session;
+  function start(nextRole, slot) {
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    const peer = { slot, connection, channel: null, connected: false, canAccept: false };
+    peers.set(slot, peer);
+    pending = peer;
     role = nextRole;
-    hostButton.disabled = joinButton.disabled = true;
-    leaveButton.disabled = false;
-    status.textContent = 'Gathering connection options…';
-    session.addEventListener('connectionstatechange', () => {
-      if (connection === session && session.connectionState === 'failed') {
-        close('Direct connection failed. Try another network or allow WebRTC.');
-      }
+    output.value = '';
+    refresh('Gathering connection options…');
+    connection.addEventListener('connectionstatechange', () => {
+      if (connection.connectionState === 'failed') drop(peer, 'Direct connection failed. Try another network.');
     });
-    return session;
+    return peer;
   }
 
-  async function share(session, description, message) {
-    await session.setLocalDescription(description);
-    if (session.iceGatheringState !== 'complete') {
+  async function share(peer, description, message) {
+    const { connection, slot } = peer;
+    await connection.setLocalDescription(description);
+    if (connection.iceGatheringState !== 'complete') {
       await new Promise((resolve) => {
         const timer = setTimeout(finish, 6500);
         function finish() {
           clearTimeout(timer);
-          session.removeEventListener('icegatheringstatechange', changed);
+          connection.removeEventListener('icegatheringstatechange', changed);
           resolve();
         }
         function changed() {
-          if (session.iceGatheringState === 'complete') finish();
+          if (connection.iceGatheringState === 'complete') finish();
         }
-        session.addEventListener('icegatheringstatechange', changed);
+        connection.addEventListener('icegatheringstatechange', changed);
       });
     }
-    if (connection !== session || connected) return;
-    output.value = JSON.stringify(session.localDescription);
-    copyButton.disabled = false;
-    connectButton.disabled = role !== 'host';
-    status.textContent = message;
+    if (pending !== peer || peer.connected) return;
+    const { type, sdp } = connection.localDescription;
+    output.value = JSON.stringify({ type, sdp, slot });
+    peer.canAccept = role === 'host';
+    refresh(message);
   }
 
   hostButton.addEventListener('click', async () => {
-    let session;
+    if (hostButton.disabled) return;
+    const slot = [1, 2, 3].find((candidate) => !peers.has(candidate));
+    let peer;
     try {
-      session = start('host');
-      bindChannel(session, session.createDataChannel('port-sable-duel'));
-      await share(session, await session.createOffer(), 'Send the invite to your friend, then paste their reply and choose Accept reply.');
+      peer = start('host', slot);
+      bindChannel(peer, peer.connection.createDataChannel('port-sable-teams'));
+      await share(peer, await peer.connection.createOffer(), `Send the ${teamForSlot(slot)} Team invite, then paste that player's reply.`);
     } catch (error) {
-      if (!session || connection === session) close(error.message);
+      if (peer) drop(peer, error.message);
+      else refresh(error.message);
     }
   });
 
   joinButton.addEventListener('click', async () => {
-    let session;
+    if (joinButton.disabled) return;
+    let peer;
     try {
-      const offer = parseCode(input.value, 'offer');
-      session = start('guest');
-      session.addEventListener('datachannel', ({ channel: remote }) => {
-        if (connection === session) bindChannel(session, remote);
-      });
-      await session.setRemoteDescription(offer);
-      await share(session, await session.createAnswer(), 'Send this reply to the host and wait for them to accept it.');
+      const { slot, type, sdp } = parseCode(input.value, 'offer');
+      peer = start('guest', slot);
+      peer.connection.addEventListener('datachannel', ({ channel }) => bindChannel(peer, channel));
+      await peer.connection.setRemoteDescription({ type, sdp });
+      await share(peer, await peer.connection.createAnswer(), 'Send this reply to the host and wait for them to accept it.');
     } catch (error) {
-      if (!session || connection === session) close(error instanceof SyntaxError ? 'Paste the complete invite code first.' : error.message);
+      const message = error instanceof SyntaxError ? 'Paste the complete invite code first.' : error.message;
+      if (peer) drop(peer, message);
+      else refresh(message);
     }
   });
 
   connectButton.addEventListener('click', async () => {
-    const session = connection;
+    const peer = pending;
+    if (!peer?.canAccept) return;
     try {
-      const answer = parseCode(input.value, 'answer');
-      connectButton.disabled = true;
-      await session.setRemoteDescription(answer);
-      if (connection === session && !connected) status.textContent = 'Connecting to the guest…';
+      const { type, sdp, slot } = parseCode(input.value, 'answer');
+      if (slot !== peer.slot) throw new Error('This reply is for a different invite.');
+      peer.canAccept = false;
+      refresh('Connecting to the guest…');
+      await peer.connection.setRemoteDescription({ type, sdp });
     } catch (error) {
-      if (connection !== session) return;
-      connectButton.disabled = false;
-      status.textContent = error instanceof SyntaxError ? 'Paste the complete reply code first.' : error.message;
+      if (pending !== peer) return;
+      peer.canAccept = true;
+      refresh(error instanceof SyntaxError ? 'Paste the complete reply code first.' : error.message);
     }
   });
+
   copyButton.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(output.value); }
     catch { output.select(); }
   });
-  leaveButton.addEventListener('click', () => close('No peer connected.'));
+  leaveButton.addEventListener('click', close);
 
   return {
-    close() { close('No peer connected.'); },
+    close,
     send(packet) {
-      if (channel?.readyState !== 'open') return;
-      if (packet.type === 'state' && channel.bufferedAmount >= 128000) return;
-      channel.send(JSON.stringify(packet));
+      const text = JSON.stringify(packet);
+      for (const { channel } of peers.values()) {
+        if (channel?.readyState === 'open' && (packet.type !== 'state' || channel.bufferedAmount < 128000)) {
+          channel.send(text);
+        }
+      }
     },
   };
 }

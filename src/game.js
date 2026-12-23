@@ -196,7 +196,7 @@ export class Game {
   get weapon() {
     return this.duel ?? this.combat;
   }
-  startDuel(role, send) {
+  startDuel(role, slot, send) {
     this.soloPose = { car: this.car, pos: this.movement.current.clone(), yaw: this.camYaw, pitch: this.pitch,
       eyeHeight: this.eyeHeight, player: { ...this.player } };
     this.car = null;
@@ -206,11 +206,13 @@ export class Game {
     for (const { model, bar } of [...this.people, ...this.vehicles]) model.root.visible = bar.visible = false;
     for (const { mesh } of this.effects) mesh.visible = false;
     this.marker.visible = false;
-    this.duel = createDuel({ role, scene: this.scene, world: this.physicsWorld, movement: this.movement,
+    this.duel = createDuel({ role, slot, scene: this.scene, world: this.physicsWorld, movement: this.movement,
       spawn: this.SPAWN, send, onShot: (mine) => { if (mine) this.sound.fx('shot'); },
       onHurt: () => this.onDamage?.(),
     });
-    this.camYaw = role === 'host' ? Math.PI : 0;
+    this.camYaw = this.duel.yaw;
+    const { x, z } = this.duel.localStart;
+    Object.assign(this.player, { x, z, h: this.camYaw });
     this.pitch = 0;
     this.eyeHeight = 0.69;
     this.clearFootControls();

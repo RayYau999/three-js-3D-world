@@ -35,11 +35,13 @@ The three street contracts cycle through pickup and delivery jobs. Cash, contrac
 
 On foot, hold Left Ctrl to crouch. If you crouch while running, you slide and lose speed over up to three seconds. Cars, crates, drones, and people have health bars. Cars explode when their health runs out, and shot-down pedestrians and street hostiles get back into play at a different location after five seconds. Head hits deal the most damage; leg hits deal the least.
 
-## Two-player PvP
+## Team PvP
 
-Both players open **Esc → Settings → Play mode → PvP**. The host chooses **Create invite** and sends the code to the guest. The guest pastes it and chooses **Join with invite**, then sends their reply code back. The host pastes the reply and chooses **Accept reply**. Once connected, both choose **Enter match**. The lobby uses the physics lab's direct WebRTC connection, which can fail on networks that block direct connections.
+Open **Esc → Settings → Play mode → PvP**. The host creates one invite at a time. Each guest pastes their invite and chooses **Join with invite**, then sends their reply back. The host pastes that reply, chooses **Accept reply**, and repeats for the next guest. Anyone connected can choose **Enter match**; you can play with two, three, or four players. The lobby uses direct WebRTC connections, which can fail on networks that block them.
 
-Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Each hit on a teal target earns **1 point**. Each hit on the opponent deducts **5 points from their score**, which can go below zero. Players respawn on death and drop a medkit where they fell. Walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
+The host and second guest are **Blue Team** and spawn side by side on **Orchard Avenue in Civic Center**. The first and third guests are **Red Team** and spawn side by side on **Ash Street in Ironworks**. Each player returns to the same fixed spot when they respawn. The city map marks the two spawn areas.
+
+Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Teal targets earn **1 point** for the shooter and their team per hit. Hitting an enemy deducts **5 points** from that player and their team. Friendly fire is off. Players drop a medkit where they fall; walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
 
 ## Assets
 
