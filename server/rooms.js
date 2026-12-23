@@ -10,7 +10,8 @@ function send(socket, packet) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(packet));
 }
 
-export function attachRoomServer(server) {
+export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = true } = {}) {
+  const origins = new Set(allowedOrigins.map((origin) => new URL(origin).origin));
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 24_000 });
   const rooms = new Map();
   const members = new Map();
@@ -133,9 +134,12 @@ export function attachRoomServer(server) {
 
   function upgrade(request, socket, head) {
     if (request.url !== ROOM_PATH) return;
-    let sameOrigin = false;
-    try { sameOrigin = new URL(request.headers.origin).host === request.headers.host; } catch { /* Missing origin. */ }
-    if (!sameOrigin) {
+    let allowed = false;
+    try {
+      const origin = new URL(request.headers.origin);
+      allowed = origins.has(origin.origin) || (sameOrigin && origin.host === request.headers.host);
+    } catch { /* Missing or invalid origin. */ }
+    if (!allowed) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }

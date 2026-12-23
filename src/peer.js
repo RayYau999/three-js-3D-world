@@ -1,6 +1,19 @@
 import { MATCH_SIZE, ROOM_ID_LENGTH, ROOM_PATH, teamForSlot } from './teams.js';
 
 const validSlot = (slot) => Number.isInteger(slot) && slot >= 0 && slot < MATCH_SIZE;
+const roomServerUrl = import.meta.env.VITE_PVP_ROOM_SERVER_URL?.trim();
+
+function getRoomEndpoint() {
+  const url = new URL(roomServerUrl || ROOM_PATH, window.location.href);
+  if (url.protocol === 'https:') url.protocol = 'wss:';
+  else if (url.protocol === 'http:') url.protocol = 'ws:';
+  if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('The PvP room server URL must use HTTP(S) or WS(S).');
+  if (window.location.protocol === 'https:' && url.protocol !== 'wss:') {
+    throw new Error('This HTTPS game needs a secure PvP room server (wss://).');
+  }
+  if (url.pathname === '/') url.pathname = ROOM_PATH;
+  return url;
+}
 
 export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClose, onMessage }) {
   const element = (name) => root.querySelector(`#pvp-${name}`);
@@ -190,13 +203,19 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
       show(`Enter the ${ROOM_ID_LENGTH}-character room ID.`);
       return;
     }
-    const url = new URL(ROOM_PATH, window.location.href);
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const connection = new WebSocket(url);
+    let connection;
+    try {
+      connection = new WebSocket(getRoomEndpoint());
+    } catch (error) {
+      show(error.message);
+      return;
+    }
     socket = connection;
     const request = { type, room: id, team: teamSelect.value };
     show('Contacting the room server…');
+    let opened = false;
     connection.addEventListener('open', () => {
+      opened = true;
       if (socket === connection) signal(request);
     });
     connection.addEventListener('message', ({ data }) => {
@@ -206,7 +225,10 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
       receive(packet);
     });
     connection.addEventListener('close', ({ reason }) => {
-      if (socket === connection) close(reason || 'Room connection lost. Make sure both players open the same game address.');
+      if (socket !== connection) return;
+      const fallback = roomServerUrl ? 'Cannot reach the PvP room server. Check the server URL and allowed game origin.' :
+        'No PvP room server responded. For a static deployment, set VITE_PVP_ROOM_SERVER_URL and rebuild.';
+      close(reason || (opened ? 'Room server disconnected. Create or join the room again.' : fallback));
     });
   }
 

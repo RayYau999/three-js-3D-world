@@ -39,11 +39,19 @@ On foot, hold Left Ctrl to crouch. If you crouch while running, you slide and lo
 
 Open **Esc → Settings → Play mode → PvP**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room** and shares the six-character **Room ID**. Guests enter that ID and choose **Join room**. Once connected, choose **Enter match**. Both teams have two slots; if the team you want is full, select the other team or choose **Either team**.
 
-All players must connect to the **same running game server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. Serving only the static `dist/` files does not provide room lookup. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
+All players must connect to the **same running room server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
 
 **Blue Team** spawns side by side on **Orchard Avenue in Civic Center**. **Red Team** spawns side by side on **Ash Street in Ironworks**. Each player returns to the same fixed spot when they respawn. Open **M** for the city map: the white arrow is you, and Blue and Red arrows show the other players' live positions and facing directions.
 
 Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Teal targets earn **1 point** for the shooter and their team per hit. Hitting an enemy deducts **5 points** from that player and their team. Friendly fire is off. Players drop a medkit where they fall; walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
+
+### PvP on Vercel or another static host
+
+The static deployment serves `dist/` and does not run the room endpoint configured in `vite.config.js`. Keep the game on Vercel and deploy the room server separately:
+
+1. Create a long-running Node.js web service on a host that supports WebSockets and provides a public HTTPS URL. Set its root to `three-js-gta` (or the repository root if it contains `package.json`), use `npm ci --omit=dev` to install, and `npm start` to run it. Run a **single instance** because rooms are stored in memory. The server uses the host's `PORT` (default `8787`); `GET /healthz` is its health check.
+2. Set `PVP_ALLOWED_ORIGINS` on the room service to your public game origin, for example `https://your-game.vercel.app`. To allow multiple game domains, separate their origins with commas. Use exact origins without paths.
+3. In Vercel, set `VITE_PVP_ROOM_SERVER_URL` for the relevant environments to the room service URL, for example `wss://your-room-service.example.com/pvp-rooms`. Redeploy the game: Vite reads this variable at build time. If preview deployments also use PvP, add their exact origins to the room service allowlist.
 
 ## Assets
 
