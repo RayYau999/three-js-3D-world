@@ -10,6 +10,8 @@ const MIN_SWING_LENGTH = 2.4;
 const MIN_REEL_LENGTH = 0.65;
 const CAPSULE_RADIUS = 0.43;
 const CAPSULE_HALF_STEM = 0.6;
+const CROUCH_HALF_STEM = 0.25;
+const SLIDE_DURATION = 3;
 const ENDPOINT_REACH = CAPSULE_RADIUS + 0.12;
 const LOOK_AWAY_LIMIT = Math.cos(THREE.MathUtils.degToRad(125));
 const LOOK_AWAY_GRACE = 0.22;
@@ -25,7 +27,7 @@ const STATIC = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
 export function createMovement(world, spawn) {
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
     .setTranslation(spawn.x, spawn.y, spawn.z).lockRotations().setCcdEnabled(true).setCanSleep(false));
-  world.createCollider(RAPIER.ColliderDesc.capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS).setFriction(0).setMass(1), body);
+  const capsule = world.createCollider(RAPIER.ColliderDesc.capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS).setFriction(0).setMass(1), body);
 
   const current = spawn.clone();
   const previous = spawn.clone();
@@ -35,9 +37,15 @@ export function createMovement(world, spawn) {
   const direction = new THREE.Vector3();
   const normal = new THREE.Vector3();
   const planar = new THREE.Vector3();
+  const groundVelocity = new THREE.Vector3();
   const change = new THREE.Vector3();
   const foot = new THREE.Vector3();
   const footProbe = new RAPIER.Ball(0.36);
+  const standingProbe = new RAPIER.Capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS - 0.035);
+  const stanceCenter = new THREE.Vector3();
+  let crouched = false;
+  let slideLeft = 0;
+  let slideDecel = 0;
   let ground = null;
   let coyote = 0;
   let jumpBuffer = 0;
@@ -56,7 +64,7 @@ export function createMovement(world, spawn) {
 
   function surfaceTarget(origin, aim, from) {
     const ray = new RAPIER.Ray(origin, aim);
-    const hit = world.castRayAndGetNormal(ray, MAX_RANGE + origin.distanceTo(from), true, STATIC);
+    const hit = world.castRayAndGetNormal(ray, MAX_RANGE + origin.distanceTo(from), true, RAPIER.QueryFilterFlags.ONLY_FIXED);
     if (!hit || hit.timeOfImpact <= 0) return null;
 
     const surfaceNormal = new THREE.Vector3().copy(hit.normal);
@@ -71,9 +79,12 @@ export function createMovement(world, spawn) {
   }
 
   function groundNormal() {
-    foot.copy(current).y -= 0.56;
+    foot.copy(current).y -= (crouched ? CROUCH_HALF_STEM : CAPSULE_HALF_STEM) - 0.04;
     const hit = world.castShape(foot, IDENTITY, DOWN, footProbe, 0, 0.23, false, STATIC);
-    return hit?.normal1.y > 0.64 ? normal.copy(hit.normal1) : null;
+    if (!hit || hit.normal1.y <= 0.64) return null;
+    const support = hit.collider.parent();
+    if (support?.isKinematic()) groundVelocity.copy(support.velocityAtPoint(foot));
+    return normal.copy(hit.normal1);
   }
 
   function fireHook(anchor) {
@@ -116,6 +127,9 @@ export function createMovement(world, spawn) {
 
   function reset(position) {
     release();
+    capsule.setHalfHeight(CAPSULE_HALF_STEM);
+    crouched = false;
+    slideLeft = 0;
     body.setTranslation(position, true);
     body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     current.copy(position);
@@ -123,6 +137,17 @@ export function createMovement(world, spawn) {
     velocity.set(0, 0, 0);
     ground = null;
     coyote = jumpBuffer = jumpCooldown = grappleJumpFlash = 0;
+  }
+
+  function updateStance(held) {
+    if (!held) slideLeft = 0;
+    if (held === crouched) return;
+    stanceCenter.copy(current).y += (CAPSULE_HALF_STEM - CROUCH_HALF_STEM) * (held ? -1 : 1);
+    if (!held && world.intersectionWithShape(stanceCenter, IDENTITY, standingProbe, undefined, undefined, undefined, body)) return;
+    crouched = held;
+    capsule.setHalfHeight(held ? CROUCH_HALF_STEM : CAPSULE_HALF_STEM);
+    body.setTranslation(stanceCenter, true);
+    current.copy(stanceCenter);
   }
 
   function grappleJumpReady() {
@@ -206,40 +231,39 @@ export function createMovement(world, spawn) {
   }
 
   function steer(input) {
+    const topSpeed = input.sprint ? 12.5 : 8.5;
     if (ground) {
-      planar.copy(velocity).projectOnPlane(ground);
-      if (input.slide) {
-        // Let gravity feed a downhill slide while surface drag bleeds off flat-ground speed.
-        velocity.addScaledVector(planar, -0.32 * STEP);
-        velocity.addScaledVector(change.copy(input.move).projectOnPlane(ground), 5 * STEP);
+      planar.copy(velocity).sub(groundVelocity).projectOnPlane(ground);
+      if (crouched) {
+        const speed = planar.length();
+        const nextSpeed = slideLeft > 0 ? Math.max(0, speed - slideDecel * STEP) : 0;
+        if (speed > 0) velocity.addScaledVector(planar, nextSpeed / speed - 1);
       } else if (input.move.lengthSq() > 0) {
         direction.copy(input.move).projectOnPlane(ground).normalize();
         const along = planar.dot(direction);
-        const topSpeed = input.sprint ? 12.5 : 8.5;
         velocity.addScaledVector(direction, THREE.MathUtils.clamp(topSpeed - along, -10 * STEP, 46 * STEP));
         change.copy(planar).addScaledVector(direction, -along);
         velocity.addScaledVector(change, -Math.min(1, 8 * STEP));
       } else {
         velocity.addScaledVector(planar, -Math.min(1, 6 * STEP));
       }
-    } else {
+    } else if (rope) {
       change.copy(input.move);
-      if (rope) {
-        ropeOrigin.copy(current).y += ROPE_HEIGHT;
-        radial.subVectors(ropeOrigin, rope.anchor.position);
-        // Steer normally with slack in the line; pump the swing as the cable goes taut.
-        if (radial.length() >= rope.length - 0.2) change.projectOnPlane(radial.normalize());
-      }
-      let steering = 7;
-      if (rope) {
-        steering = 22;
-        // Opposite input brakes the swing without adding drag when the player lets go.
-        if (velocity.dot(change) < 0) steering = 32;
-      }
+      ropeOrigin.copy(current).y += ROPE_HEIGHT;
+      radial.subVectors(ropeOrigin, rope.anchor.position);
+      // Steer normally with slack in the line; pump the swing as the cable goes taut.
+      if (radial.length() >= rope.length - 0.2) change.projectOnPlane(radial.normalize());
+      const steering = velocity.dot(change) < 0 ? 32 : 22;
       velocity.addScaledVector(change, steering * STEP);
-      velocity.multiplyScalar(1 - 0.08 * STEP);
+    } else {
+      // Air steering can redirect inherited momentum without adding speed above running pace.
+      planar.set(velocity.x, 0, velocity.z);
+      change.copy(planar).addScaledVector(input.move, 7 * STEP);
+      change.clampLength(0, Math.max(topSpeed, planar.length()));
+      velocity.x = change.x;
+      velocity.z = change.z;
     }
-
+    if (!ground) velocity.multiplyScalar(1 - 0.08 * STEP);
   }
 
   function prepareStep(input) {
@@ -248,11 +272,23 @@ export function createMovement(world, spawn) {
     jumpCooldown = Math.max(0, jumpCooldown - STEP);
     jumpBuffer = Math.max(0, jumpBuffer - STEP);
     grappleJumpFlash = Math.max(0, grappleJumpFlash - STEP);
+    const wasGrounded = Boolean(ground);
+    const wasCrouched = crouched;
+    groundVelocity.set(0, 0, 0);
     ground = jumpCooldown === 0 && velocity.y < 4.5 ? groundNormal() : null;
     coyote = ground ? 0.10 : Math.max(0, coyote - STEP);
+    updateStance(input.slide);
 
     updateHook();
+    if (input.slide && ground && slideLeft === 0 && (!wasGrounded || !wasCrouched)) {
+      const speed = planar.copy(velocity).sub(groundVelocity).projectOnPlane(ground).length();
+      if (speed >= 5) {
+        slideLeft = SLIDE_DURATION;
+        slideDecel = speed / SLIDE_DURATION;
+      }
+    }
     steer(input);
+    if (ground) slideLeft = Math.max(0, slideLeft - STEP);
     const waitingForCatch = hook?.floorTarget && (1 - hook.progress) * hook.flightTime <= jumpBuffer;
     if (jumpBuffer > 0 && coyote > 0 && !waitingForCatch) {
       if (grappleJumpReady()) launchGrappleJump();
@@ -276,7 +312,8 @@ export function createMovement(world, spawn) {
     if (rope) {
       // Check the actual hook point against the player's capsule, not the cable length.
       change.subVectors(rope.anchor.position, current);
-      change.y -= THREE.MathUtils.clamp(change.y, -CAPSULE_HALF_STEM, CAPSULE_HALF_STEM);
+      const halfStem = crouched ? CROUCH_HALF_STEM : CAPSULE_HALF_STEM;
+      change.y -= THREE.MathUtils.clamp(change.y, -halfStem, halfStem);
       if (change.lengthSq() <= ENDPOINT_REACH ** 2) release();
     }
   }
@@ -287,15 +324,18 @@ export function createMovement(world, spawn) {
     finishStep();
   }
 
-  function shotHit(origin, aim, range) {
-    return world.castRay(new RAPIER.Ray(origin, aim), range, true, undefined, undefined, undefined, body);
+  function shotHit(origin, aim, range, filter) {
+    return world.castRay(new RAPIER.Ray(origin, aim), range, true, undefined, undefined, undefined, body, filter);
   }
 
   return {
     current, previous, velocity, fireHook, release, reset, step, prepareStep, finishStep, lineClear, surfaceTarget, shotHit,
-    push(dx, dy, dz) {
-      const v = body.linvel();
-      body.setLinvel({ x: v.x + dx, y: v.y + dy, z: v.z + dz }, true);
+    touchesSide(other) {
+      let touching = false;
+      world.contactPair(capsule, other, (manifold) => {
+        if (manifold.numSolverContacts() > 0 && Math.abs(manifold.normal().y) < 0.64) touching = true;
+      });
+      return touching;
     },
     ownsCollider(collider) { return collider.parent()?.handle === body.handle; },
     remove() { world.removeRigidBody(body); },
@@ -304,6 +344,8 @@ export function createMovement(world, spawn) {
     get rope() { return rope; },
     get hook() { return hook; },
     get grounded() { return Boolean(ground); },
+    get crouched() { return crouched; },
+    get height() { return 2 * (CAPSULE_RADIUS + (crouched ? CROUCH_HALF_STEM : CAPSULE_HALF_STEM)); },
     get grappleJumpReady() { return grappleJumpReady(); },
     get grappleJumpFlash() { return grappleJumpFlash > 0; },
   };

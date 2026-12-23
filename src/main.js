@@ -22,6 +22,7 @@ function controls(game, hud) {
     'ArrowRight',
     'ShiftLeft',
     'ShiftRight',
+    'ControlLeft',
     'Space',
     'KeyF',
     'KeyC',
@@ -38,7 +39,7 @@ function controls(game, hud) {
   let locked = false;
   let wasLocked = false;
   window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.altKey || e.metaKey || (e.ctrlKey && e.code !== 'ControlLeft' && !game.keys.has('ControlLeft'))) return;
     if (['Escape', 'KeyP', 'KeyM', 'Slash', 'F1'].includes(e.code)) {
       e.preventDefault();
       if (e.repeat) return;
@@ -224,7 +225,7 @@ async function start() {
     requestAnimationFrame(frame);
     const dt = Math.min(0.12, Math.max(0, (now - previous) / 1000));
     previous = now;
-    if (game.paused) {
+    if (game.paused && !game.duel) {
       game.update(0);
       if (!paintedPause) {
         renderer.render(scene, camera);

@@ -60,6 +60,10 @@ export class Sound {
       this.tone(349, 0.4, 0.12, 'sawtooth');
     }
     if (name === 'impact') this.tone(102, 0.17, 0.27, 'triangle', 0, 37);
+    if (name === 'explosion') {
+      this.tone(92, 0.57, 0.48, 'triangle', 0, 26);
+      this.tone(174, 0.24, 0.28, 'sawtooth', 0, 38);
+    }
     if (name === 'pulse') {
       this.tone(740, 0.19, 0.16, 'triangle', 0, 85);
       this.tone(122, 0.14, 0.12, 'sine');

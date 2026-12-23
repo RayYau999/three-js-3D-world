@@ -5,6 +5,8 @@ import { START, GARAGE, STEP, STREETS, EDGE, ROAD, roadRoute } from './city.js';
 import { cars, posePerson } from './models.js';
 import { createMovement, GRAVITY, ROPE_HEIGHT, STEP as PHYS_STEP } from './physics.js';
 import { createCombat, createRifle } from './combat.js';
+import { createHealthBar, drawHealthBar } from './targets.js';
+import { createDuel } from './duel.js';
 
 export const contracts = [
   {
@@ -57,9 +59,18 @@ export class Game {
     this.vehicles = [];
     this.people = [];
     this.effects = [];
+    this.vehicleRay = new THREE.Ray();
+    this.vehicleHitPoint = vec();
+    this.vehicleInverse = new THREE.Matrix4();
+    this.vehicleBounds = new THREE.Box3(vec(-1.04, 0.18, -2.46), vec(1.04, 1.52, 2.46));
+    this.carBodyPosition = vec();
+    this.carBodyRotation = new THREE.Quaternion();
+    this.carBodyTurn = new THREE.Quaternion();
     this.time = 0;
     this.paused = false;
     this.menu = '';
+    this.playMode = 'single';
+    this.duel = null;
     this.health = 100;
     this.heat = 0;
     this.crimeScore = 0;
@@ -144,8 +155,9 @@ export class Game {
       onReload: () => this.sound.fx('reload'),
       onEmpty: () => this.sound.fx('empty'),
       getPeople: () => this.people,
-      onPersonHit: (person, damage, direction, point, headshot) =>
-        this.shootPerson(person, damage, direction, headshot),
+      onPersonHit: (person, damage, direction, zone) => this.shootPerson(person, damage, direction, zone),
+      findVehicleHit: (ray, range) => this.findVehicleHit(ray, range),
+      onVehicleHit: (vehicle) => this.shootVehicle(vehicle),
     });
 
     // grapple cable + surface indicator
@@ -177,6 +189,63 @@ export class Game {
   }
   get pos() {
     return this.car || this.player;
+  }
+  get footPlayer() {
+    return this.duel?.player ?? this.movement;
+  }
+  get weapon() {
+    return this.duel ?? this.combat;
+  }
+  startDuel(role, send) {
+    this.soloPose = { car: this.car, pos: this.movement.current.clone(), yaw: this.camYaw, pitch: this.pitch,
+      eyeHeight: this.eyeHeight, player: { ...this.player } };
+    this.car = null;
+    this.combat.reset(false);
+    this.combat.setActive(false);
+    for (const v of this.vehicles) v.physicsBody.setEnabled(false);
+    for (const { model, bar } of [...this.people, ...this.vehicles]) model.root.visible = bar.visible = false;
+    for (const { mesh } of this.effects) mesh.visible = false;
+    this.marker.visible = false;
+    this.duel = createDuel({ role, scene: this.scene, world: this.physicsWorld, movement: this.movement,
+      spawn: this.SPAWN, send, onShot: (mine) => { if (mine) this.sound.fx('shot'); },
+      onHurt: () => this.onDamage?.(),
+    });
+    this.camYaw = role === 'host' ? Math.PI : 0;
+    this.pitch = 0;
+    this.eyeHeight = 0.69;
+    this.clearFootControls();
+    this.updateCamera(1, true);
+  }
+  stopDuel() {
+    if (!this.duel) return;
+    this.duel.dispose();
+    this.duel = null;
+    const solo = this.soloPose;
+    this.soloPose = null;
+    this.car = solo.car;
+    this.player = solo.player;
+    this.camYaw = solo.yaw;
+    this.pitch = solo.pitch;
+    this.eyeHeight = solo.eyeHeight;
+    this.movement.reset(solo.pos);
+    this.clearFootControls();
+    this.combat.setActive(true);
+    for (const v of this.vehicles) v.physicsBody.setEnabled(true);
+    this.resetCarBodies();
+    this.marker.visible = true;
+    for (const { mesh } of this.effects) mesh.visible = true;
+    this.updateCamera(1, true);
+  }
+  clearFootControls() {
+    this.keys.clear();
+    this.physAcc = 0;
+    this.hookHeld = this.hookRequested = this.firing = this.shotRequested = false;
+    this.attackWait = 0;
+    this.aimTarget = null;
+    this.cable.visible = this.surfaceIndicator.visible = false;
+  }
+  peerAction(action) {
+    this.duel.send({ type: 'action', action, yaw: this.camYaw, pitch: this.pitch });
   }
   get job() {
     return contracts[this.completed % contracts.length];
@@ -219,16 +288,60 @@ export class Game {
         steer: 0,
         spin: 0,
         hp: 100,
+        bar: createHealthBar(),
+        spawn: { x, z, h },
+        wreckTime: 0,
         hitWait: 0,
         ai: [],
         policeRoute: [],
         repath: 0,
       };
-    model.root.position.set(x, 0, z);
-    model.root.rotation.y = -h;
-    this.scene.add(model.root);
+    const world = this.physicsWorld;
+    v.physicsBody = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+    const coupe = type === 'coupe';
+    const hood = coupe ? 1.06 : 1.13;
+    const roof = coupe ? 1.54 : 1.76;
+    v.colliders = [
+      world.createCollider(RAPIER.ColliderDesc.cuboid(1.02, (hood - 0.18) / 2, 2.43)
+        .setTranslation(0, (hood + 0.18) / 2, 0).setFriction(0), v.physicsBody),
+      world.createCollider(RAPIER.ColliderDesc.cuboid(0.82, (roof - hood) / 2, coupe ? 0.87 : 1.14)
+        .setTranslation(0, (roof + hood) / 2, 0.06).setFriction(0), v.physicsBody),
+    ];
+    this.placeCarBody(v);
+    this.updateCarModel(v, 0);
+    this.scene.add(model.root, v.bar);
     this.vehicles.push(v);
     return v;
+  }
+  carBodyPose(v) {
+    this.carBodyPosition.set(v.x, this.city.sidewalk(v.x, v.z) ? 0.139 : 0, v.z);
+    this.carBodyRotation.set(0, Math.sin(-v.h / 2), 0, Math.cos(v.h / 2));
+  }
+  placeCarBody(v) {
+    this.carBodyPose(v);
+    v.physicsBody.setTranslation(this.carBodyPosition, true);
+    v.physicsBody.setRotation(this.carBodyRotation, true);
+  }
+  resetCarBodies() {
+    for (const v of this.vehicles) this.placeCarBody(v);
+    this.physicsWorld.propagateModifiedBodyPositionsToColliders();
+  }
+  stepCarBodies(stepsLeft) {
+    const fraction = 1 / stepsLeft;
+    for (const v of this.vehicles) {
+      this.carBodyPose(v);
+      const body = v.physicsBody;
+      if (stepsLeft > 1) {
+        const from = body.translation();
+        this.carBodyPosition.set(mix(from.x, this.carBodyPosition.x, fraction),
+          mix(from.y, this.carBodyPosition.y, fraction), mix(from.z, this.carBodyPosition.z, fraction));
+        const turn = body.rotation();
+        this.carBodyRotation.copy(this.carBodyTurn.set(turn.x, turn.y, turn.z, turn.w)
+          .slerp(this.carBodyRotation, fraction));
+      }
+      body.setNextKinematicTranslation(this.carBodyPosition);
+      body.setNextKinematicRotation(this.carBodyRotation);
+    }
   }
   traffic(ix, iz, dir, t, type, paint) {
     const d = dirs[dir],
@@ -248,7 +361,7 @@ export class Game {
     v.speed = v.cruise;
     return v;
   }
-  addPerson(index, x, z, officer = false) {
+  addPerson(index, x, z, officer = false, hostile = false) {
     const model = this.models.person(index),
       p = {
         x,
@@ -256,6 +369,7 @@ export class Game {
         h: 0,
         model,
         officer,
+        hostile,
         phase: this.rng() * 6,
         pace: 0.83 + this.rng() * 0.49,
         panic: 0,
@@ -264,15 +378,18 @@ export class Game {
         swing: 0,
         points: [],
         next: 0,
-        hp: officer ? 100 : 70,
+        hp: officer || hostile ? 100 : 70,
+        maxHp: officer || hostile ? 100 : 70,
+        bar: createHealthBar(hostile || officer),
+        downTime: 0,
         alerted: false,
       };
     model.root.position.set(x, 0.14, z);
-    this.scene.add(model.root);
+    this.scene.add(model.root, p.bar);
     this.people.push(p);
     return p;
   }
-  walker(ix, iz, side, t, index) {
+  walker(ix, iz, side, t, index, hostile = false) {
     const x = STREETS[ix],
       z = STREETS[iz],
       a = ROAD + 1.42 + this.rng() * 1.25,
@@ -285,7 +402,7 @@ export class Game {
     ];
     const start = points[side],
       end = points[(side + 1) % 4],
-      p = this.addPerson(index, mix(start.x, end.x, t), mix(start.z, end.z, t));
+      p = this.addPerson(index, mix(start.x, end.x, t), mix(start.z, end.z, t), false, hostile);
     p.points = points;
     p.next = (side + 1) % 4;
     return p;
@@ -336,6 +453,13 @@ export class Game {
     this.walker(3, 2, 0, 0.2, 3);
     for (let i = 0; i < 39; i++)
       this.walker(Math.floor(r() * 6), Math.floor(r() * 6), i % 4, r(), 1 + (i % 5));
+    for (const [ix, iz, side] of [[3, 3, 0], [2, 3, 2], [3, 2, 0], [3, 1, 0], [1, 3, 1],
+      [4, 3, 0], [4, 4, 1], [4, 1, 2], [2, 4, 1], [1, 1, 3]]) {
+      this.walker(ix, iz, side, 0.4 + r() * 0.2, 0, true);
+    }
+    this.pedestrianSpawns = this.people.flatMap((p) => p.points.map((point, index) => ({
+      point, points: p.points, next: (index + 1) % p.points.length,
+    }))).filter(({ point }) => !this.city.blocked(point.x, point.z, 0.4));
   }
   makeMarker() {
     this.marker = new THREE.Group();
@@ -393,9 +517,11 @@ export class Game {
     this.save();
   }
   nearestCar() {
+    if (this.movement.current.y > this.GROUND + 2.4) return null;
     let best = null,
       min = 4.05;
     for (const c of this.vehicles) {
+      if (c.hp <= 0) continue;
       const d = distance(c, this.player);
       if (d < min && this.city.sight(c, this.player)) {
         best = c;
@@ -418,6 +544,7 @@ export class Game {
     if (!this.city.blocked(p.x, p.z + dz, 0.31)) p.z += dz;
   }
   interact() {
+    if (this.duel) return;
     if (this.car) {
       const c = this.car;
       if (Math.abs(c.speed) > 4.3) {
@@ -457,6 +584,7 @@ export class Game {
       this.firing = false;
       this.movement.release();
       this.movement.reset(vec(open.x, this.GROUND + 1.07, open.z));
+      this.resetCarBodies();
       this.orbitTime = 0;
     } else {
       const c = this.nearestCar();
@@ -528,25 +656,23 @@ export class Game {
   }
   clearPatrols() {
     for (const v of this.vehicles.filter((v) => v.mode === 'police')) {
-      this.scene.remove(v.model.root);
-      for (const beacon of v.model.beacons) beacon.material.dispose();
-      this.vehicles.splice(this.vehicles.indexOf(v), 1);
+      this.removeCar(v);
     }
     for (const p of this.people.filter((p) => p.officer)) {
-      this.scene.remove(p.model.root);
+      this.scene.remove(p.model.root, p.bar);
       this.people.splice(this.people.indexOf(p), 1);
     }
   }
   heatUpdate(dt) {
     if (!this.heat) return;
-    const patrols = this.vehicles.filter((c) => c.mode === 'police');
+    const patrols = this.vehicles.filter((c) => c.mode === 'police' && c.hp > 0);
     const count = Math.min(3, this.heat + 1);
     this.spawnDelay -= dt;
     if (patrols.length < count && this.spawnDelay <= 0) {
       this.spawnPolice();
       this.spawnDelay = 4.5;
     }
-    const spotted = [...patrols, ...this.people.filter((p) => p.officer && !p.stun)].some(
+    const spotted = [...patrols, ...this.people.filter((p) => p.officer && p.hp > 0 && !p.stun)].some(
       (c) => distance(c, this.pos) < (this.car ? 35 : 23) && this.city.sight(c, this.pos),
     );
     if (spotted) {
@@ -576,6 +702,7 @@ export class Game {
       z: START.z - 2.6,
       h: 0,
       hp: 100,
+      wreckTime: 0,
       vx: 0,
       vz: 0,
       speed: 0,
@@ -606,6 +733,7 @@ export class Game {
     this.pendingDamage = 0;
     this.movement.release();
     this.movement.reset(this.SPAWN);
+    this.resetCarBodies();
     this.combat.reset(true);
     this.cable.visible = false;
     this.surfaceIndicator.visible = false;
@@ -615,6 +743,7 @@ export class Game {
     }
     this.setRoute();
     this.updateCarModel(c, 0);
+    c.model.body.rotation.set(0, 0, 0);
     this.updateCamera(1, true);
     this.notify(reason, 'Marlow Avenue  ·  Old Quarter');
   }
@@ -634,10 +763,55 @@ export class Game {
     this.sound.fx('impact');
     this.onDamage?.();
     if (v.hp <= 0) {
+      this.explodeVehicle(v);
       this.money = Math.max(0, this.money - 125);
       this.save();
       this.restart('Vehicle wrecked');
     }
+  }
+  removeCar(v) {
+    this.physicsWorld.removeRigidBody(v.physicsBody);
+    this.scene.remove(v.model.root, v.bar);
+    for (const beacon of v.model.beacons) beacon.material.dispose();
+    this.vehicles.splice(this.vehicles.indexOf(v), 1);
+  }
+  findVehicleHit(ray, range) {
+    let result = null;
+    for (const vehicle of this.vehicles) {
+      const { root } = vehicle.model;
+      if (Math.abs(vehicle.x - ray.origin.x) > range + 3 || Math.abs(vehicle.z - ray.origin.z) > range + 3) continue;
+      root.updateMatrixWorld();
+      this.vehicleInverse.copy(root.matrixWorld).invert();
+      this.vehicleRay.copy(ray).applyMatrix4(this.vehicleInverse);
+      if (!this.vehicleRay.intersectBox(this.vehicleBounds, this.vehicleHitPoint)) continue;
+      const distance = this.vehicleRay.origin.distanceTo(this.vehicleHitPoint);
+      if (distance >= range) continue;
+      range = distance;
+      result = { vehicle, distance };
+    }
+    return result;
+  }
+  shootVehicle(vehicle) {
+    if (vehicle.hp <= 0) return;
+    vehicle.hp = Math.max(0, vehicle.hp - 14);
+    if (vehicle.hp === 0) this.explodeVehicle(vehicle);
+    else this.sound.fx('impact');
+  }
+  explodeVehicle(vehicle) {
+    vehicle.wreckTime = 18;
+    vehicle.speed = vehicle.vx = vehicle.vz = vehicle.steer = 0;
+    vehicle.model.body.rotation.z = 0.12;
+    for (const [color, radius, life, rise] of [[0xffce73, 4.5, 0.42, 3], [0xf35422, 3.2, 0.67, 2], [0x303038, 3.8, 1.3, 2.7]]) {
+      const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({
+        color, transparent: true, depthWrite: false, toneMapped: false,
+      }));
+      mesh.position.copy(vehicle.model.root.position).y += 0.8;
+      mesh.scale.setScalar(0.65);
+      this.scene.add(mesh);
+      this.effects.push({ mesh, life, duration: life, radius, rise });
+    }
+    this.sound.fx('explosion');
+    this.panicNearby(26, vehicle);
   }
   drive(dt) {
     const c = this.car,
@@ -734,9 +908,10 @@ export class Game {
     );
   }
   footPhysics(dt) {
-    const m = this.movement;
-    const forwardInput = (this.down('KeyW', 'ArrowUp') ? 1 : 0) - (this.down('KeyS', 'ArrowDown') ? 1 : 0);
-    const strafe = (this.down('KeyD', 'ArrowRight') ? 1 : 0) - (this.down('KeyA', 'ArrowLeft') ? 1 : 0);
+    const m = this.footPlayer;
+    const { duel } = this;
+    const forwardInput = Number(this.down('KeyW', 'ArrowUp')) - Number(this.down('KeyS', 'ArrowDown'));
+    const strafe = Number(this.down('KeyD', 'ArrowRight')) - Number(this.down('KeyA', 'ArrowLeft'));
     const yaw = this.camYaw;
     const cp = Math.cos(this.pitch);
     const sp = Math.sin(this.pitch);
@@ -749,36 +924,43 @@ export class Game {
       .addScaledVector(this.right, strafe);
     if (this.physicsInput.move.lengthSq() > 1) this.physicsInput.move.normalize();
     this.physicsInput.view.copy(this.viewDir);
-    this.physicsInput.slide = this.down('KeyC');
+    this.physicsInput.slide = this.down('ControlLeft', 'KeyC');
     this.physicsInput.sprint = this.down('ShiftLeft', 'ShiftRight');
     this.physicsInput.reel = this.down('KeyE');
     this.physicsInput.feed = this.down('KeyX');
 
-    if (this.hookRequested) {
-      const aim = this.aimedGrapple();
-      if (aim) m.fireHook(aim);
-      this.hookRequested = false;
+    const firing = !this.paused && (this.firing || this.shotRequested);
+    const hookHeld = !this.paused && this.hookHeld;
+    if (duel && !duel.host) {
+      const { slide, sprint, reel, feed } = this.physicsInput;
+      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld });
+      if (hookHeld && this.hookRequested) this.peerAction('hook');
+    } else {
+      if (hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
+      if (!hookHeld && (m.rope || m.hook)) m.release();
+      this.physAcc = Math.min(this.physAcc + dt, 0.1);
+      for (let steps = Math.floor(this.physAcc / PHYS_STEP); steps > 0; steps--) {
+        if (duel) duel.hostStep(this.physicsInput, this.eyeHeight, this.right, yaw, firing);
+        else {
+          this.stepCarBodies(steps);
+          m.step(this.physicsInput);
+        }
+        this.physAcc -= PHYS_STEP;
+      }
     }
-    if (!this.hookHeld && (m.rope || m.hook)) m.release();
-
-    this.physAcc = Math.min(this.physAcc + dt, 0.1);
-    let steps = 0;
-    while (this.physAcc >= PHYS_STEP && steps < 12) {
-      m.step(this.physicsInput);
-      this.physAcc -= PHYS_STEP;
-      steps++;
-    }
+    this.hookRequested = false;
+    this.shotRequested = false;
+    duel?.draw(dt);
 
     const cur = m.current;
     this.player.x = cur.x;
     this.player.z = cur.z;
     this.player.h = yaw;
-    const slideEye = this.physicsInput.slide && m.grounded ? 0.34 : 0.69;
+    const slideEye = m.crouched ? 0.40 : 0.69;
     this.eyeHeight = damp(this.eyeHeight, slideEye, 14, dt);
     this.tmp.copy(cur);
     this.tmp.y += this.eyeHeight;
-    this.combat.step(dt, this.tmp, this.viewDir, this.right, this.firing || this.shotRequested);
-    this.shotRequested = false;
+    if (!duel) this.combat.step(dt, this.tmp, this.viewDir, this.right, firing);
     if (this.pendingDamage > 0) {
       const amount = this.pendingDamage;
       this.pendingDamage = 0;
@@ -791,46 +973,38 @@ export class Game {
       dt,
       runSpeed,
       m.grounded,
-      this.physicsInput.slide && m.grounded,
-      this.combat.kick,
-      this.firing && this.combat.muzzleFlash,
-      this.combat.reloading ? this.combat.reloadProgress : 0,
+      m.crouched && m.grounded,
+      this.weapon.kick,
+      this.weapon.muzzleFlash,
+      this.weapon.reloading ? this.weapon.reloadProgress : 0,
     );
-    for (const c of this.vehicles) {
-      if (distance(c, this.player) > 4.2) continue;
-      const rx = cur.x - c.x;
-      const rz = cur.z - c.z;
-      const across = rx * Math.cos(c.h) + rz * Math.sin(c.h);
-      const along = rx * Math.sin(c.h) - rz * Math.cos(c.h);
-      if (Math.abs(across) < 1.35 && Math.abs(along) < 2.6) {
-        const side = across >= 0 ? 1 : -1;
-        m.push(Math.cos(c.h) * side * 5, 1.2, Math.sin(c.h) * side * 5);
-        if (Math.abs(c.speed) > 4 && c.hitWait <= 0) {
-          c.hitWait = 1.2;
-          c.speed *= 0.5;
-          this.damage(8);
-        }
+    if (!duel) {
+      const trafficHit = this.vehicles.find((c) => Math.abs(c.speed) > 4 && c.hitWait <= 0 &&
+        distance(c, this.player) <= 4.2 && c.colliders.some((collider) => m.touchesSide(collider)));
+      if (trafficHit) {
+        trafficHit.hitWait = 1.2;
+        trafficHit.speed *= 0.5;
+        this.damage(8);
       }
     }
     this.aimTarget = this.aimedGrapple();
     this.drawCable();
     this.drawSurfaceIndicator();
-    this.combat.draw();
-    if (cur.y < -25) m.reset(this.SPAWN);
+    if (!duel && cur.y < -25) m.reset(this.SPAWN);
   }
   aimedGrapple() {
-    const m = this.movement;
+    const m = this.footPlayer;
     this.tmp.copy(m.current);
     this.tmp.y += this.eyeHeight;
     this.chest.copy(m.current);
     this.chest.y += ROPE_HEIGHT;
-    return m.surfaceTarget(this.tmp, this.viewDir, this.chest);
+    return this.movement.surfaceTarget(this.tmp, this.viewDir, this.chest);
   }
   drawCable() {
-    const { rope, hook } = this.movement;
+    const { rope, hook } = this.footPlayer;
     this.cable.visible = Boolean(rope || hook);
     if (!this.cable.visible) return;
-    this.tmp.copy(this.movement.current);
+    this.tmp.copy(this.footPlayer.current);
     this.tmp.y += this.eyeHeight;
     this.tmp.addScaledVector(this.right, -0.29).addScaledVector(this.viewDir, 0.32);
     this.tmp.y -= 0.22;
@@ -849,7 +1023,7 @@ export class Game {
     this.cable.material.color.setHex(!rope || rope.tension > 0.015 ? 0xffd18e : 0x68b8b7);
   }
   drawSurfaceIndicator() {
-    const { rope, hook } = this.movement;
+    const { rope, hook } = this.footPlayer;
     const grapple = rope ?? hook;
     const surface = grapple ? grapple.anchor : this.aimTarget;
     this.surfaceIndicator.visible = Boolean(surface?.surfaceNormal);
@@ -859,7 +1033,7 @@ export class Game {
     this.surfaceIndicator.material.color.setHex(grapple ? 0xffd18e : 0x64ffd9);
   }
   updateFootCamera(dt, snap = false) {
-    const m = this.movement;
+    const m = this.footPlayer;
     const cur = m.current;
     const yaw = this.camYaw;
     const cp = Math.cos(this.pitch);
@@ -900,23 +1074,25 @@ export class Game {
     }
     return target;
   }
-  panicNearby(radius) {
+  panicNearby(radius, source = this.player) {
     for (const p of this.people) {
-      if (p.hp > 0 && distance(p, this.player) < radius) p.panic = Math.max(p.panic, 3.5 + this.rng() * 2);
+      if (p.hp > 0 && !p.hostile && distance(p, source) < radius) p.panic = Math.max(p.panic, 3.5 + this.rng() * 2);
     }
   }
-  shootPerson(person, damage, direction, headshot) {
+  shootPerson(person, damage, direction, zone) {
     if (!person || person.hp <= 0) return;
     person.hp = Math.max(0, person.hp - damage);
     person.panic = 8;
     person.hitWait = Math.max(person.hitWait, 1.5);
-    person.stun = Math.max(person.stun, person.hp <= 0 ? 9999 : 1.35);
+    person.stun = Math.max(person.stun, 0.25);
     this.stepPerson(person, direction.x * 0.45, direction.z * 0.45);
     this.sound.fx('impact');
+    if (person.hp === 0) person.downTime = 5;
+    if (person.hostile) return;
     if (!person.alerted) {
       person.alerted = true;
       if (person.officer) this.crime(1.25, 'Officer engaged');
-      else this.crime(0.65, headshot ? 'Pedestrian shot' : 'Shots fired');
+      else this.crime(0.65, zone === 'head' ? 'Pedestrian shot' : 'Shots fired');
     }
     if (person.hp <= 0) {
       if (person.officer) {
@@ -993,7 +1169,7 @@ export class Game {
         desired = Math.min(desired, Math.max(0, (along - 4.9) * 1.9));
       }
     }
-    if (!this.car) {
+    if (!this.car && this.movement.current.y - this.movement.height / 2 < this.GROUND + 0.36) {
       const dx = this.player.x - v.x,
         dz = this.player.z - v.z,
         along = dx * sx + dz * sz;
@@ -1034,6 +1210,27 @@ export class Game {
   }
   peopleUpdate(dt) {
     for (const p of this.people) {
+      if (p.hp === 0) {
+        p.downTime -= dt;
+        if (p.downTime <= 0) {
+          const spawns = this.pedestrianSpawns.filter(({ point }) => distance(p, point) > 24 &&
+            !this.vehicles.some((v) => distance(v, point) < 2.6));
+          const spawn = spawns[Math.floor(this.rng() * spawns.length)];
+          if (spawn) {
+            const { x, z } = spawn.point;
+            Object.assign(p, { x, z, points: spawn.points, next: spawn.next, hp: p.maxHp,
+              alerted: false, panic: 0, stun: 0, swing: 0, hitWait: 0 });
+            this.placePerson(p);
+            p.model.root.rotation.z = 0;
+          }
+        }
+        if (p.hp === 0) {
+          p.model.root.visible = distance(p, this.pos) < 102;
+          this.placePerson(p);
+          p.model.root.rotation.z = damp(p.model.root.rotation.z, Math.PI / 2, 15, dt);
+          continue;
+        }
+      }
       p.hitWait = Math.max(0, p.hitWait - dt);
       p.swing = Math.max(0, p.swing - dt);
       p.stun = Math.max(0, p.stun - dt);
@@ -1065,17 +1262,18 @@ export class Game {
         }
       }
       if (p.stun) pace = 0;
-      else if (p.officer) {
-        target = this.lastSeen;
+      else if (p.officer || (p.hostile && near < 14 && this.city.sight(p, this.pos))) {
+        target = p.officer ? this.lastSeen : this.pos;
         pace = distance(p, target) < 1.35 ? 0 : 4.42;
         if (!this.city.sight(p, target)) {
           const route = roadRoute(p, target);
           target = route.slice(1).find((q) => distance(q, p) > 1.2) || target;
         }
-        if (near < (this.car ? 2.6 : 1.73) && p.hitWait <= 0) {
+        if (near < (this.car ? 2.6 : 1.73) && p.hitWait <= 0 &&
+          (this.car || this.movement.current.y < this.GROUND + 2.4)) {
           p.hitWait = 1.4;
           p.swing = 0.32;
-          this.damage(this.car ? 4 : 9);
+          this.damage(this.car ? 4 : p.hostile ? 7 : 9);
         }
       } else if (p.panic > 0 || (this.heat && near < 6)) {
         target = { x: p.x + (p.x - this.pos.x), z: p.z + (p.z - this.pos.z) };
@@ -1100,10 +1298,22 @@ export class Game {
         }
       }
       p.phase += dt * pace * 2.6;
-      p.model.root.position.set(p.x, (this.city.sidewalk(p.x, p.z) ? 0.138 : 0) + (p.stun ? -0.09 : 0), p.z);
-      p.model.root.rotation.y = -p.h;
-      posePerson(p.model, p.phase, pace, p.swing > 0 ? 0.92 : 0, p.stun > 0);
+      this.placePerson(p);
+      posePerson(p.model, p.phase, pace, p.swing > 0 ? 0.92 : 0, p.stun > 0.5);
     }
+  }
+  placePerson(p) {
+    p.model.root.position.set(p.x, this.city.sidewalk(p.x, p.z) ? 0.138 : 0, p.z);
+    p.model.root.rotation.y = -p.h;
+  }
+  drawTargetBars() {
+    for (const p of this.people) {
+      drawHealthBar(p.bar, this.camera, p.x, p.model.root.position.y + 2.05, p.z, p.hp, p.maxHp, 23);
+    }
+    for (const c of this.vehicles) {
+      drawHealthBar(c.bar, this.camera, c.x, c.model.root.position.y + 2.05, c.z, c === this.car ? 0 : c.hp, 100, 25);
+    }
+    this.combat.draw(this.camera, !this.car);
   }
   updateCarModel(v, dt) {
     v.model.root.position.set(v.x, this.city.sidewalk(v.x, v.z) ? 0.139 : 0, v.z);
@@ -1196,6 +1406,16 @@ export class Game {
     return keys.some((k) => this.keys.has(k));
   }
   action(code) {
+    if (this.duel) {
+      const action = { Space: 'jump', KeyX: 'slack', KeyR: 'reload', Attack: 'shot', KeyJ: 'shot' }[code];
+      if (!action) return;
+      if (!this.duel.host) this.peerAction(action);
+      else if (action === 'jump') this.movement.queueJump();
+      else if (action === 'slack') this.movement.slacken();
+      else if (action === 'reload') this.duel.reload();
+      else this.attack();
+      return;
+    }
     if (code === 'KeyF') this.interact();
     if (code === 'KeyC' && this.car) this.changeCamera();
     if (code === 'KeyH' && this.car) this.attack();
@@ -1216,6 +1436,14 @@ export class Game {
     if (code === 'Attack' || code === 'KeyJ') this.attack();
   }
   update(dt) {
+    if (this.duel) {
+      this.attackWait = Math.max(0, this.attackWait - dt);
+      this.footPhysics(dt);
+      this.updateCamera(dt);
+      this.duel.drawBars(this.camera);
+      this.sound.update(0, false, false, this.paused, 0, this.time);
+      return;
+    }
     if (this.paused) {
       this.sound.update(0, false, false, true, 0, this.time);
       return;
@@ -1225,14 +1453,28 @@ export class Game {
     this.attackAnim = Math.max(0, this.attackAnim - dt);
     this.routeTime -= dt;
     if (this.car) this.drive(dt);
-    else this.footPhysics(dt);
-    for (const c of this.vehicles) {
+    for (const c of [...this.vehicles]) {
       c.hitWait = Math.max(0, c.hitWait - dt);
-      if (c.mode === 'traffic') this.trafficUpdate(c, dt);
-      if (c.mode === 'police') this.policeUpdate(c, dt);
+      if (c.hp <= 0) {
+        c.wreckTime -= dt;
+        if (c.wreckTime <= 0 && c.mode === 'police') {
+          this.removeCar(c);
+          continue;
+        }
+        if (c.wreckTime <= 0 && distance(c.spawn, this.pos) > 7 &&
+          !this.vehicles.some((v) => v !== c && distance(v, c.spawn) < 3.8)) {
+          Object.assign(c, c.spawn, { mode: 'parked', hp: 100 });
+          c.model.body.rotation.set(0, 0, 0);
+          this.placeCarBody(c);
+        }
+      } else {
+        if (c.mode === 'traffic') this.trafficUpdate(c, dt);
+        if (c.mode === 'police') this.policeUpdate(c, dt);
+      }
       c.model.root.visible = distance(c, this.pos) < 133;
       if (c.model.root.visible) this.updateCarModel(c, dt);
     }
+    if (!this.car) this.footPhysics(dt);
     this.city.update?.(dt, this.time);
     this.peopleUpdate(dt);
     this.heatUpdate(dt);
@@ -1253,7 +1495,10 @@ export class Game {
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const f = this.effects[i];
       f.life -= dt;
-      f.mesh.material.opacity = Math.max(0, f.life / 0.17);
+      const progress = 1 - Math.max(0, f.life / f.duration);
+      f.mesh.material.opacity = 1 - progress;
+      f.mesh.scale.setScalar(mix(0.65, f.radius, progress ** 0.45));
+      f.mesh.position.y += f.rise * dt;
       if (f.life <= 0) {
         this.scene.remove(f.mesh);
         f.mesh.geometry.dispose();
@@ -1262,6 +1507,7 @@ export class Game {
       }
     }
     this.updateCamera(dt);
+    this.drawTargetBars();
     this.sound.update(
       this.car?.speed || 0,
       !!this.car,

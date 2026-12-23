@@ -736,6 +736,52 @@ kbd {
 .pause-panel {
   max-width: 354px;
 }
+.settings-panel {
+  max-width: 460px;
+}
+.play-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 6px;
+  border-bottom: 1px solid #c6d1c521;
+  font-size: 13px;
+}
+.play-mode-row select,
+.pvp-lobby textarea,
+.pvp-actions button {
+  background: #131c22;
+  border: 1px solid #cdd8ce34;
+  border-radius: 3px;
+  color: #e8e8dd;
+  padding: 7px 9px;
+  font: inherit;
+}
+.pvp-lobby {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.pvp-lobby p {
+  color: var(--teal);
+  min-height: 2em;
+}
+.pvp-lobby textarea {
+  display: block;
+  width: 100%;
+  margin: 4px 0 7px;
+  resize: vertical;
+}
+.pvp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.pvp-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .menu-brand .brand-mark {
   width: 26px;
   height: 22px;
@@ -1046,6 +1092,10 @@ kbd {
   box-shadow:
     inset 0 0 6px #9ee4c73b,
     0 0 3px #18252b;
+}
+#aim-reticle.hit-confirmed {
+  border-color: #ffbe76;
+  box-shadow: 0 0 9px #ffbe7699;
 }
 @media (min-width: 1600px) {
   .job-card {

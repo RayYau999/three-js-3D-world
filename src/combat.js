@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
+import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
 const GROUND_LEVEL = 0.14;
 
-const FIRE_INTERVAL = 1 / 12;
-const SHOT_RANGE = 135;
+export const FIRE_INTERVAL = 1 / 12;
+export const SHOT_RANGE = 135;
 const BOLT_SPEED = 24;
 const BOLT_DAMAGE = 18;
-const MAGAZINE_SIZE = 50;
-const RELOAD_TIME = 1.45;
-const BODY_DAMAGE = 34;
-const HEAD_DAMAGE = 55;
+export const MAGAZINE_SIZE = 50;
+export const RELOAD_TIME = 1.45;
+const PERSON_DAMAGE = { head: 55, body: 34, legs: 17 };
 
 function box(parent, material, size, position = [0, 0, 0]) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
@@ -72,6 +72,8 @@ export function createCombat(scene, world, movement, options = {}) {
   const onEmpty = options.onEmpty || (() => {});
   const getPeople = options.getPeople || (() => []);
   const onPersonHit = options.onPersonHit || (() => {});
+  const findVehicleHit = options.findVehicleHit || (() => null);
+  const onVehicleHit = options.onVehicleHit || (() => {});
   const drones = [];
   const crates = [];
   const bolts = [];
@@ -113,8 +115,9 @@ export function createCombat(scene, world, movement, options = {}) {
     sensor.position.z = 0.54;
     model.add(shell, ring, sensor);
     model.position.set(x, y, z);
-    scene.add(model);
-    drones.push({ model, origin: model.position.clone(), hp: 3, fireIn: 0.5, range });
+    const bar = createHealthBar(true);
+    scene.add(model, bar);
+    drones.push({ model, bar, origin: model.position.clone(), hp: 6, fireIn: 0.5, range });
   }
 
   function addCrate(x, y, z, size) {
@@ -124,10 +127,11 @@ export function createCombat(scene, world, movement, options = {}) {
     box(group, metal, [size * 1.006, size * 0.15, size * 1.006], [0, size * 0.29, 0]);
     box(group, metal, [size * 1.006, size * 0.15, size * 1.006], [0, -size * 0.29, 0]);
     group.position.set(x, y, z);
-    scene.add(group);
+    const bar = createHealthBar();
+    scene.add(group, bar);
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setCcdEnabled(true));
     world.createCollider(RAPIER.ColliderDesc.cuboid(size / 2, size / 2, size / 2).setFriction(0.65).setMass(size * 2), body);
-    crates.push({ group, body, origin: group.position.clone() });
+    crates.push({ group, body, bar, size, hp: 5, respawn: 0, origin: group.position.clone() });
   }
 
   // Drones patrol the avenue north of the spawn (a short walk from the garage).
@@ -137,6 +141,10 @@ export function createCombat(scene, world, movement, options = {}) {
   addDrone(5, 4.6, -56, 18);
   addDrone(0, 5.2, -78, 18);
   addDrone(-5, 4.4, 96, 18);
+  for (const [x, z] of [[-5, 65], [6, 124], [-6, -105], [5, -131], [-144, 48], [-96, 4],
+    [72, 39], [101, -72], [144, -104], [144, 113], [23, 144], [-72, 160]]) {
+    addDrone(x, 4.8, z, 22);
+  }
   // Dynamic crates scattered along the avenue.
   addCrate(4.5, GROUND_LEVEL + 0.78, 32, 1.45);
   addCrate(-4.2, GROUND_LEVEL + 0.66, 24, 1.2);
@@ -148,7 +156,8 @@ export function createCombat(scene, world, movement, options = {}) {
   addCrate(2.5, GROUND_LEVEL + 0.72, 66, 1.3);
 
   function fire(origin, direction, right) {
-    const hit = movement.shotHit(origin, direction, SHOT_RANGE);
+    // Cars have separate shot hitboxes, so their movement colliders cannot mask weapon damage.
+    const hit = movement.shotHit(origin, direction, SHOT_RANGE, (collider) => !collider.parent()?.isKinematic());
     let distance = hit?.timeOfImpact ?? SHOT_RANGE;
     let target = null;
     ray.set(origin, direction);
@@ -163,34 +172,24 @@ export function createCombat(scene, world, movement, options = {}) {
       distance = at;
     }
     let person = null;
-    let headshot = false;
+    let zone;
     for (const candidate of getPeople()) {
       if (!candidate || candidate.hp <= 0) continue;
       const baseY = candidate.model?.root?.position?.y ?? 0;
-      sphere.radius = 0.3;
-      sphere.center.set(candidate.x, baseY + 1.52, candidate.z);
-      if (ray.intersectSphere(sphere, intersection)) {
-        const at = origin.distanceTo(intersection);
-        if (at < distance) {
-          person = candidate;
-          headshot = true;
-          distance = at;
-        }
-      }
-      sphere.radius = 0.68;
-      sphere.center.set(candidate.x, baseY + 0.98, candidate.z);
-      if (ray.intersectSphere(sphere, intersection)) {
-        const at = origin.distanceTo(intersection);
-        if (at < distance) {
-          person = candidate;
-          headshot = false;
-          distance = at;
-        }
-      }
+      const personHit = characterHit(ray, candidate.x, baseY, candidate.z, 1.8, distance);
+      if (!personHit) continue;
+      person = candidate;
+      zone = personHit.zone;
+      distance = personHit.distance;
     }
+    const vehicleHit = findVehicleHit(ray, distance);
+    if (vehicleHit) distance = vehicleHit.distance;
     impact.copy(origin).addScaledVector(direction, distance);
-    if (person) {
-      onPersonHit(person, headshot ? HEAD_DAMAGE : BODY_DAMAGE, direction, impact, headshot);
+    if (vehicleHit) {
+      onVehicleHit(vehicleHit.vehicle);
+      hitFlash = 0.18;
+    } else if (person) {
+      onPersonHit(person, PERSON_DAMAGE[zone], direction, zone);
       hitFlash = 0.18;
     } else if (target) {
       target.hp--;
@@ -199,7 +198,14 @@ export function createCombat(scene, world, movement, options = {}) {
     } else if (hit) {
       const body = hit.collider.parent();
       if (body?.isDynamic()) {
-        body.applyImpulseAtPoint(delta.copy(direction).multiplyScalar(4.8), impact, true);
+        const crate = crates.find((entry) => entry.body.handle === body.handle);
+        if (crate && --crate.hp === 0) {
+          crate.respawn = 8;
+          body.setEnabled(false);
+          crate.group.visible = false;
+        } else {
+          body.applyImpulseAtPoint(delta.copy(direction).multiplyScalar(4.8), impact, true);
+        }
         hitFlash = 0.12;
       }
     }
@@ -281,6 +287,9 @@ export function createCombat(scene, world, movement, options = {}) {
     }
 
     updateDrones(dt);
+    for (const crate of crates) {
+      if (crate.hp === 0 && (crate.respawn -= dt) <= 0) resetCrate(crate);
+    }
     if (firing && cooldown <= 1e-6 && !reloading) {
       if (ammo > 0) {
         fire(origin, direction, right);
@@ -309,6 +318,18 @@ export function createCombat(scene, world, movement, options = {}) {
     onReload();
   }
 
+  function resetCrate(crate) {
+    const { body, origin, group } = crate;
+    crate.hp = 5;
+    crate.respawn = 0;
+    group.visible = true;
+    body.setEnabled(true);
+    body.setTranslation(origin, true);
+    body.setRotation(identity, true);
+    body.setLinvel(stopped, true);
+    body.setAngvel(stopped, true);
+  }
+
   function reset(restart) {
     health = 100;
     cooldown = kick = muzzleFlash = hitFlash = hurtFlash = 0;
@@ -326,16 +347,11 @@ export function createCombat(scene, world, movement, options = {}) {
     if (restart) {
       time = 0;
       for (const drone of drones) {
-        drone.hp = 3;
+        drone.hp = 6;
         drone.model.visible = true;
         drone.model.position.copy(drone.origin);
       }
-      for (const { body, origin } of crates) {
-        body.setTranslation(origin, true);
-        body.setRotation(identity, true);
-        body.setLinvel(stopped, true);
-        body.setAngvel(stopped, true);
-      }
+      for (const crate of crates) resetCrate(crate);
     }
   }
 
@@ -345,10 +361,27 @@ export function createCombat(scene, world, movement, options = {}) {
     get magazine() { return MAGAZINE_SIZE; },
     get reloading() { return reloading; },
     get reloadProgress() { return reloading ? 1 - Math.max(0, reloadTimer) / RELOAD_TIME : 0; },
-    draw() {
-      for (const { group, body } of crates) {
+    setActive(active) {
+      for (const { model, bar, hp } of drones) {
+        model.visible = active && hp > 0;
+        bar.visible = false;
+      }
+      for (const { group, body, bar, hp } of crates) {
+        group.visible = active && hp > 0;
+        body.setEnabled(group.visible);
+        bar.visible = false;
+      }
+    },
+    draw(camera, showBars) {
+      for (const { group, body, bar, size, hp } of crates) {
         group.position.copy(body.translation());
         group.quaternion.copy(body.rotation());
+        const { x, y, z } = group.position;
+        drawHealthBar(bar, camera, x, y + size * 0.82, z, showBars ? hp : 0, 5);
+      }
+      for (const { model, bar, hp } of drones) {
+        const { x, y, z } = model.position;
+        drawHealthBar(bar, camera, x, y + 1.17, z, showBars ? hp : 0, 6);
       }
     },
     get health() { return health; },

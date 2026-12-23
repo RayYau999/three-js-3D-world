@@ -20,7 +20,7 @@ Open the local address printed by Vite. `npm run build` makes a production build
 | Drive or walk                                 | WASD or arrow keys |
 | Handbrake / jump on foot                      | Space              |
 | Enter or exit a nearby vehicle                | F                  |
-| Sprint / slide on foot                        | Shift / C          |
+| Sprint / crouch or slide on foot               | Shift / hold Left Ctrl (or C) |
 | Aim on foot                                   | Click to lock mouse, or drag |
 | Fire the grapple (hold, then release to fly)  | Right mouse        |
 | Reel in / add slack while grappling           | E / X              |
@@ -32,6 +32,14 @@ Open the local address printed by Vite. `npm run build` makes a production build
 The map supports custom waypoints. Taking someone else's vehicle, hitting pedestrians, or fighting can draw a police response. Break contact to clear your wanted stars. Stop at Mercury Motor Works, marked **G**, for repairs when the pursuit is over.
 
 The three street contracts cycle through pickup and delivery jobs. Cash, contract progress, and audio preferences are saved in the browser. Touch controls are available on touchscreens.
+
+On foot, hold Left Ctrl to crouch. If you crouch while running, you slide and lose speed over up to three seconds. Cars, crates, drones, and people have health bars. Cars explode when their health runs out, and shot-down pedestrians and street hostiles get back into play at a different location after five seconds. Head hits deal the most damage; leg hits deal the least.
+
+## Two-player PvP
+
+Both players open **Esc → Settings → Play mode → PvP**. The host chooses **Create invite** and sends the code to the guest. The guest pastes it and chooses **Join with invite**, then sends their reply code back. The host pastes the reply and chooses **Accept reply**. Once connected, both choose **Enter match**. The lobby uses the physics lab's direct WebRTC connection, which can fail on networks that block direct connections.
+
+Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Each hit on a teal target earns **1 point**. Each hit on the opponent deducts **5 points from their score**, which can go below zero. Players respawn on death and drop a medkit where they fell. Walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
 
 ## Assets
 
