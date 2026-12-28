@@ -13,10 +13,12 @@ const DRONE_HP = 12;
 export const MAGAZINE_SIZE = 50;
 export const RELOAD_TIME = 1.45;
 const SUPPLY_RESPAWN = 35;
-const STARTING_ROUNDS = 300;
+export const STARTING_ROUNDS = 300;
 const AMMO_PACK = 100;
 const MEDKIT_HP = 35;
-const PERSON_DAMAGE = { head: 55, body: 34, legs: 17 };
+export const PERSON_DAMAGE = { head: 55, body: 34, legs: 17 };
+export const canReload = (ammo, reserve) => ammo < MAGAZINE_SIZE && reserve > 0;
+export const reloadAmount = (ammo, reserve) => Math.min(MAGAZINE_SIZE - ammo, reserve);
 
 function box(parent, material, size, position = [0, 0, 0]) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
@@ -124,6 +126,8 @@ export function createCombat(scene, world, movement, options = {}) {
   let muzzleFlash = 0;
   let hitFlash = 0;
   let hurtFlash = 0;
+  let supplyEpoch = 0;
+  let nextPickup = 0;
 
   function addDrone(x, y, z, range = 18) {
     const model = new THREE.Group();
@@ -142,8 +146,9 @@ export function createCombat(scene, world, movement, options = {}) {
     drones.push({ model, bar, origin: model.position.clone(), hp: DRONE_HP, fireIn: 0.5, range });
   }
 
-  function addCrate(x, y, z, size, supply = false) {
+  function addCrate(x, y, z, size, supply = false, replica = false) {
     const group = new THREE.Group();
+    if (supply) group.name = 'Supply crate';
     const shell = box(group, crateMaterial, [size, size, size]);
     shell.castShadow = shell.receiveShadow = true;
     box(group, metal, [size * 1.006, size * 0.15, size * 1.006], [0, size * 0.29, 0]);
@@ -152,9 +157,11 @@ export function createCombat(scene, world, movement, options = {}) {
     const bar = createHealthBar();
     scene.add(group, bar);
     movement.surfaces.moving.add(group);
-    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setCcdEnabled(true));
-    world.createCollider(RAPIER.ColliderDesc.cuboid(size / 2, size / 2, size / 2).setFriction(0.65).setMass(size * 2), body);
-    (supply ? supplies : crates).push({ group, body, bar, size, hp: 5, respawn: 0, origin: group.position.clone(), supply });
+    const body = replica ? null : world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setCcdEnabled(true));
+    if (body) world.createCollider(RAPIER.ColliderDesc.cuboid(size / 2, size / 2, size / 2).setFriction(0.65).setMass(size * 2), body);
+    const crate = { group, body, bar, size, hp: 5, respawn: 0, origin: group.position.clone(), supply };
+    (supply ? supplies : crates).push(crate);
+    return crate;
   }
 
   // One patrol per road segment in each direction, including the four outer roads.
@@ -259,7 +266,14 @@ export function createCombat(scene, world, movement, options = {}) {
     crate.group.visible = false;
     if (!crate.supply) return;
     const medical = (options.random ?? Math.random)() < 0.2;
+    const floor = movement.shotHit(position, new THREE.Vector3(0, -1, 0), 150);
+    const base = floor ? position.y - floor.timeOfImpact + 0.25 : GROUND_LEVEL + 0.25;
+    makePickup(++nextPickup, medical, position, base);
+  }
+
+  function makePickup(id, medical, position, base) {
     const mesh = new THREE.Mesh(pickupCase, medical ? medCase : ammoCase);
+    mesh.name = medical ? 'Medkit' : 'Ammo pickup';
     const stripe = new THREE.Mesh(pickupStripe, pickupTrim);
     stripe.position.set(0, 0.17, medical ? 0 : -0.09);
     const second = stripe.clone();
@@ -267,15 +281,22 @@ export function createCombat(scene, world, movement, options = {}) {
     else second.position.z = 0.09;
     mesh.add(stripe, second);
     mesh.position.copy(position);
-    const floor = movement.shotHit(position, new THREE.Vector3(0, -1, 0), 150);
-    const base = floor ? position.y - floor.timeOfImpact + 0.25 : GROUND_LEVEL + 0.25;
     scene.add(mesh);
     movement.surfaces.shotObjects?.add(mesh);
-    pickups.push({ mesh, medical, base, angle: 0, life: SUPPLY_RESPAWN });
+    const pickup = { id, mesh, medical, base, angle: 0, life: SUPPLY_RESPAWN };
+    pickups.push(pickup);
+    return pickup;
   }
 
-  function updateSupplies(dt, onFoot) {
-    for (const crate of limitedAmmo ? supplies : crates) {
+  function removePickup(index) {
+    const { mesh } = pickups[index];
+    movement.surfaces.shotObjects?.delete(mesh);
+    mesh.removeFromParent();
+    pickups.splice(index, 1);
+  }
+
+  function updateSupplies(dt, onFoot, team = null) {
+    for (const crate of limitedAmmo || team ? supplies : crates) {
       if (crate.hp === 0 && (crate.respawn -= dt) <= 0) resetCrate(crate);
     }
     for (let i = pickups.length - 1; i >= 0; i--) {
@@ -285,22 +306,43 @@ export function createCombat(scene, world, movement, options = {}) {
       pickup.angle += dt * 2.8;
       mesh.rotation.y += dt * 1.65;
       mesh.position.y += (base + Math.sin(pickup.angle) * 0.09 - mesh.position.y) * Math.min(1, dt * 12);
-      const close = onFoot && mesh.position.distanceToSquared(movement.current) < 1.85 ** 2;
-      const collected = close && (!medical || options.healPlayer(MEDKIT_HP));
-      if (collected) {
+      const amount = medical ? MEDKIT_HP : AMMO_PACK;
+      const close = (position) => mesh.position.distanceToSquared(position) < 1.85 ** 2;
+      let collected;
+      if (team) collected = team.players.some((player) => player && close(player.motion.current) && team.collect(player, medical, amount));
+      else if (onFoot && close(movement.current) && (!medical || options.healPlayer(amount))) {
         if (!medical) reserve += AMMO_PACK;
-        options.onPickup(medical, medical ? MEDKIT_HP : AMMO_PACK);
+        options.onPickup(medical, amount);
+        collected = true;
       }
-      if (collected || pickup.life <= 0) {
-        movement.surfaces.shotObjects?.delete(mesh);
-        scene.remove(mesh);
-        pickups.splice(i, 1);
-      }
+      if (collected || pickup.life <= 0) removePickup(i);
     }
   }
 
-  function nearbySupply() {
-    return supplies.find((crate) => crate.hp > 0 && crate.group.position.distanceToSquared(movement.current) < 2.35 ** 2);
+  function nearbySupply(position = movement.current) {
+    return supplies.find((crate) => crate.hp > 0 && position.distanceToSquared(crate.body?.translation() ?? crate.group.position) < 2.35 ** 2);
+  }
+
+  function clearSupplies() {
+    for (const { group, body, bar } of supplies) {
+      movement.surfaces.moving.delete(group);
+      if (body) world.removeRigidBody(body);
+      scene.remove(group, bar);
+      group.traverse((object) => { if (!object.userData.impactEffect) object.geometry?.dispose(); });
+    }
+    supplies.length = 0;
+    while (pickups.length) removePickup(pickups.length - 1);
+  }
+
+  function drawCrates(camera, list, showBars) {
+    for (const { group, body, bar, size, hp } of list) {
+      if (body) {
+        group.position.copy(body.translation());
+        group.quaternion.copy(body.rotation());
+      }
+      const { x, y, z } = group.position;
+      drawHealthBar(bar, camera, x, y + size * 0.85, z, showBars ? hp : 0, 5, 44);
+    }
   }
 
   function updateDrones(dt) {
@@ -366,7 +408,7 @@ export function createCombat(scene, world, movement, options = {}) {
       if (reloadTimer <= 0) {
         reloading = false;
         reloadTimer = 0;
-        const loaded = Math.min(MAGAZINE_SIZE - ammo, reserve);
+        const loaded = reloadAmount(ammo, reserve);
         ammo += loaded;
         reserve -= loaded;
       }
@@ -396,7 +438,7 @@ export function createCombat(scene, world, movement, options = {}) {
   }
 
   function reload() {
-    if (reloading || ammo === MAGAZINE_SIZE || reserve === 0) return;
+    if (reloading || !canReload(ammo, reserve)) return;
     reloading = true;
     reloadTimer = RELOAD_TIME;
     onReload();
@@ -449,28 +491,56 @@ export function createCombat(scene, world, movement, options = {}) {
       }
     },
     nearbySupply,
-    openNearbySupply() {
-      const crate = nearbySupply();
-      if (!crate) return false;
+    openNearbySupply(position) {
+      const crate = nearbySupply(position);
+      if (!crate?.body) return false;
       crate.hp = 1;
       damageCrate(crate);
       return true;
     },
+    shootSupply(collider, direction, point) {
+      const body = collider?.parent();
+      const crate = body && supplies.find((entry) => entry.body?.handle === body.handle);
+      if (!crate) return false;
+      damageCrate(crate);
+      if (crate.hp > 0) body.applyImpulseAtPoint(delta.copy(direction).multiplyScalar(4.8), point, true);
+      return true;
+    },
     setSupplyPoints(points) {
-      for (const { group, body, bar } of supplies) {
-        movement.surfaces.moving.delete(group);
-        world.removeRigidBody(body);
-        scene.remove(group, bar);
-        group.traverse((object) => object.geometry?.dispose());
-      }
-      supplies.length = 0;
-      for (const { mesh } of pickups) {
-        movement.surfaces.shotObjects?.delete(mesh);
-        scene.remove(mesh);
-      }
-      pickups.length = 0;
+      clearSupplies();
+      supplyEpoch++;
       for (const { x, y = GROUND_LEVEL, z } of points) addCrate(x, y + 0.73, z, 1.32, true);
     },
+    supplyState() {
+      return { epoch: supplyEpoch, crates: supplies.map(({ body, hp }) => {
+        const { x, y, z } = body.translation();
+        const { x: qx, y: qy, z: qz, w } = body.rotation();
+        return [x, y, z, qx, qy, qz, w, hp];
+      }), pickups: pickups.map(({ id, medical, mesh }) => [id, Number(medical), ...mesh.position.toArray(), mesh.rotation.y]) };
+    },
+    syncSupplies({ epoch, crates: states, pickups: drops }) {
+      if (supplyEpoch !== epoch || supplies.length !== states.length) {
+        clearSupplies();
+        supplyEpoch = epoch;
+        for (const [x, y, z] of states) addCrate(x, y, z, 1.32, true, true);
+      }
+      states.forEach(([x, y, z, qx, qy, qz, w, hp], i) => {
+        const crate = supplies[i];
+        crate.hp = hp;
+        crate.group.visible = hp > 0;
+        crate.group.position.set(x, y, z);
+        crate.group.quaternion.set(qx, qy, qz, w);
+      });
+      const incoming = new Set();
+      for (const [id, medical, x, y, z, angle] of drops) {
+        const pickup = pickups.find((existing) => existing.id === id) ?? makePickup(id, Boolean(medical), { x, y, z }, y);
+        pickup.mesh.position.set(x, y, z);
+        pickup.mesh.rotation.y = angle;
+        incoming.add(id);
+      }
+      for (let i = pickups.length - 1; i >= 0; i--) if (!incoming.has(pickups[i].id)) removePickup(i);
+    },
+    drawSupplies(camera, showBars) { drawCrates(camera, supplies, showBars); },
     get ammo() { return ammo; },
     get reserve() { return reserve; },
     get magazine() { return MAGAZINE_SIZE; },
