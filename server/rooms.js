@@ -53,21 +53,25 @@ export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = tru
     if ((packet?.type !== 'create' && packet?.type !== 'join') || !['Blue', 'Red', 'Any'].includes(packet.team)) {
       return fail('Pick Blue, Red, or either team.');
     }
+    const mode = packet.mode ?? 'pvp';
+    if (mode !== 'pvp' && mode !== 'zombie-multiplayer') return fail('Unknown room mode.');
     const hosting = packet.type === 'create';
     let room;
     let slot;
     if (hosting) {
       if (rooms.size >= MAX_ROOMS) return fail('The room server is full. Try again later.');
-      slot = packet.team === 'Red' ? 1 : 0;
-      room = { id: makeRoomId(), host: slot, players: new Map() };
+      slot = mode === 'pvp' && packet.team === 'Red' ? 1 : 0;
+      room = { id: makeRoomId(), host: slot, mode, players: new Map() };
       rooms.set(room.id, room);
     } else {
       const id = typeof packet.room === 'string' ? packet.room.trim().toUpperCase() : '';
       room = id.length === ROOM_ID_LENGTH ? rooms.get(id) : null;
       if (!room) return fail('Room not found. Check the ID and game address.');
+      if (room.mode !== mode) return fail(`This is a ${room.mode === 'pvp' ? 'PvP' : 'Zombie Multiplayer'} room. Select that play mode first.`);
       if (room.players.size === MATCH_SIZE) return fail('That room is full.');
       const available = slots.filter((candidate) => !room.players.has(candidate));
-      if (packet.team === 'Any') {
+      if (mode === 'zombie-multiplayer') slot = available[0];
+      else if (packet.team === 'Any') {
         const blue = [...room.players.keys()].filter((id) => teamForSlot(id) === 'Blue').length;
         const preferred = blue > room.players.size - blue ? 'Red' : 'Blue';
         slot = available.find((id) => teamForSlot(id) === preferred) ?? available[0];
@@ -78,7 +82,7 @@ export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = tru
     }
     room.players.set(slot, socket);
     members.set(socket, { room, slot, offered: false, answered: false });
-    send(socket, { type: 'room', id: room.id, slot, host: room.host });
+    send(socket, { type: 'room', id: room.id, slot, host: room.host, mode: room.mode });
     if (!hosting) send(room.players.get(room.host), { type: 'guest-joined', slot });
     updateRoster(room);
   }

@@ -112,13 +112,17 @@ function makeFacade(style) {
   em.colorSpace = THREE.SRGBColorSpace;
   em.wrapS = em.wrapT = THREE.RepeatWrapping;
   em.anisotropy = 4;
-  return new THREE.MeshLambertMaterial({
+  const material = new THREE.MeshLambertMaterial({
     map,
     emissiveMap: em,
     emissive: 0xffe6d1,
     emissiveIntensity: 0.75,
     vertexColors: true,
   });
+  // Bounds of the glass inside each 128 px facade tile, using bottom-up UVs.
+  material.userData.windowCell = tower ? [8 / 128, 13 / 128, 119 / 128, 119 / 128] :
+    [25 / 128, 27 / 128, 103 / 128, 104 / 128];
+  return material;
 }
 
 export const stores = [
@@ -623,7 +627,11 @@ export function makeArt(renderer, scene) {
       true,
     ),
   );
-  const shopglass = [0, 1, 2, 3].map(shopWindow);
+  const shopglass = [0, 1, 2, 3].map((kind) => {
+    const material = shopWindow(kind);
+    material.userData.shopWindows = true;
+    return material;
+  });
   const glowTex = canvasTexture(128, 128, (c, w, h) => {
     const g = c.createRadialGradient(64, 64, 0, 64, 64, 64);
     g.addColorStop(0, 'rgba(255,255,255,.86)');
@@ -721,6 +729,7 @@ export function makeArt(renderer, scene) {
       c.fill();
     }),
   });
+  autoGlass.userData.breakableGlass = 'quad';
   const env = canvasTexture(512, 256, (c, w, h) => {
     const gr = c.createLinearGradient(0, 0, 0, h);
     gr.addColorStop(0, '#879cc3');

@@ -10,6 +10,7 @@ import { createDuel } from './duel.js';
 import { createGrappleSurfaces, grappleCable } from './grapple.js';
 import { Outbreak, OUTBREAK_START } from './outbreak.js';
 import { createSkyTrain } from './skytrain.js';
+import { createImpacts } from './impacts.js';
 import { grenadeForce, GRENADE_COOLDOWN, GRENADE_FUSE, GRENADE_RADIUS, launchGrenade } from './grenades.js';
 
 export const contracts = [
@@ -137,7 +138,7 @@ export class Game {
       );
       climbableWalls.add(collider.handle);
     }
-    for (const { position, w, d, h, rotation } of city.railway.boxes) {
+    for (const { position, w, d, h, rotation } of [...city.railway.boxes, ...city.balconies]) {
       world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(...position).setRotation(rotation).setFriction(0));
     }
     const edge = EDGE + ROAD + 1.6;
@@ -151,6 +152,8 @@ export class Game {
     }
     this.physicsWorld = world;
     this.movement = createMovement(world, this.SPAWN, createGrappleSurfaces(city), climbableWalls);
+    this.impacts = createImpacts(scene, city, this.movement.surfaces, this.sound);
+    this.shotVehicles = new WeakMap();
     this.skytrain = createSkyTrain(scene, city, world, this.movement.surfaces, (station) => {
       if (!this.paused && distance(this.pos, station) < 30) this.sound.fx('train');
     });
@@ -168,8 +171,9 @@ export class Game {
       onEmpty: () => this.sound.fx('empty'),
       getPeople: () => this.outbreak?.enemies ?? this.people,
       onPersonHit: (person, damage, direction, zone) => this.shootPerson(person, damage, direction, zone),
-      findVehicleHit: (ray, range) => this.findVehicleHit(ray, range),
+      findVehicleHit: (ray, range, surface) => this.findVehicleHit(ray, range, surface),
       onVehicleHit: (vehicle) => this.shootVehicle(vehicle),
+      impacts: this.impacts,
       random: () => this.rng(),
       healPlayer: (amount) => {
         if (this.health >= 100 || this.health <= 0) return false;
@@ -213,6 +217,10 @@ export class Game {
     return this.mission?.bounds ? this.mission : null;
   }
   get mission() { return this.outbreak ?? this.duel?.campaign; }
+  get convoyLocked() {
+    const campaign = this.duel?.campaign;
+    return Boolean(campaign && campaign.phase !== 'drive');
+  }
   get weapon() {
     return this.duel ?? this.combat;
   }
@@ -290,6 +298,7 @@ export class Game {
     this.updateCamera(1, true);
   }
   startDuel(role, slot, send, rules) {
+    this.impacts.reset();
     this.soloPose = { car: this.car, pos: this.movement.current.clone(), yaw: this.camYaw, pitch: this.pitch,
       eyeHeight: this.eyeHeight, player: { ...this.player }, vehicles: this.vehicles, effects: this.effects, waypoint: this.waypoint };
     this.car = null;
@@ -315,10 +324,9 @@ export class Game {
     this.clearFootControls();
     if (this.duel.host && this.duel.campaign) {
       this.vehicles = [];
-      this.coopVan = this.addCar('sedan', '#52767b', OUTBREAK_START.x + 6, OUTBREAK_START.z + 6, 0, 'player');
+      this.coopStarted = false;
+      this.coopVan = this.addCar('sedan', '#52767b', OUTBREAK_START.x + 6, OUTBREAK_START.z + 6, 0, 'parked');
       this.coopVan.owned = true;
-      this.car = this.coopVan;
-      this.camYaw = this.car.h;
       this.setRoute();
     }
     this.updateCamera(1, true);
@@ -326,6 +334,7 @@ export class Game {
   stopDuel() {
     if (!this.duel) return;
     this.duel.dispose();
+    this.impacts.reset();
     this.duel = null;
     const solo = this.soloPose;
     this.soloPose = null;
@@ -437,6 +446,7 @@ export class Game {
     this.updateCarModel(v, 0);
     this.scene.add(model.root, v.bar);
     this.movement.surfaces.moving.add(model.root);
+    this.shotVehicles.set(model.root, v);
     this.vehicles.push(v);
     return v;
   }
@@ -727,6 +737,10 @@ export class Game {
         this.notify('No vehicle nearby', 'Move beside a vehicle to get in.');
         return;
       }
+      if (c === this.coopVan && this.convoyLocked) {
+        this.notify('Convoy locked', 'Clear the defense before boarding.');
+        return;
+      }
       if (c.mode === 'traffic') {
         const ix = clamp(Math.floor((c.x + EDGE) / STEP), 0, 5),
           iz = clamp(Math.floor((c.z + EDGE) / STEP), 0, 5);
@@ -918,7 +932,9 @@ export class Game {
     for (const beacon of v.model.beacons) beacon.material.dispose();
     this.vehicles.splice(this.vehicles.indexOf(v), 1);
   }
-  findVehicleHit(ray, range) {
+  findVehicleHit(ray, range, surface) {
+    const hitVehicle = this.shotVehicles.get(surface?.root);
+    if (hitVehicle && surface.distance <= range + 1e-4) return { vehicle: hitVehicle, distance: surface.distance };
     let result = null;
     for (const vehicle of this.vehicles) {
       const { root } = vehicle.model;
@@ -1719,6 +1735,7 @@ export class Game {
     if (code === 'Attack' || code === 'KeyJ') this.attack();
   }
   update(dt) {
+    if (this.duel || !this.paused) this.impacts.update(dt);
     if (this.duel) {
       const { campaign, host, transport } = this.duel;
       this.attackWait = Math.max(0, this.attackWait - dt);
@@ -1741,7 +1758,10 @@ export class Game {
       if (campaign?.flying) {
         if (host) campaign.updateFlight(dt);
       } else {
-        if (host) campaign?.update(dt);
+        if (host && campaign && (this.coopStarted || !this.paused)) {
+          this.coopStarted = true;
+          campaign.update(dt);
+        }
         this.updateCamera(dt);
       }
       if (campaign) this.updateEffects(dt);

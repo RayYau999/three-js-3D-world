@@ -41,6 +41,8 @@ The grapple attaches to visible scenery, including lamp posts, trees, signs, cra
 
 Your health meter sits at the bottom center and shifts from green to red as you take damage. Free roam has 84 drones patrolling the street grid, with 12 hits per drone. Officers have 300 HP and pedestrians have 140 HP. Cars explode when their health runs out, dealing 10 damage to players and enemies within six metres if a building does not block the blast. Shot-down pedestrians and street hostiles get back into play at a different location after five seconds. Head hits deal the most damage; leg hits deal the least.
 
+Building balconies and exterior fire escapes support the player. Rifle shots leave impact marks on scenery and vehicles, shatter building and vehicle windows, and can break fire hydrants into a spray of water. Characters and spherical targets do not get bullet decals.
+
 ## SkyTrain · Skyline Loop
 
 Four three-car trains serve **Civic Center → East Gardens → Old Quarter → Ironworks → West Docks** and the reverse route. Press **M** for the teal route, train positions and arrival times in each direction. The nearest station to spawn is **03 Old Quarter**: head south along Marlow Avenue to the station stairs on either sidewalk, or grapple to the platform.
@@ -61,29 +63,25 @@ Each run starts with **300 rounds total**: 50 loaded and 250 in reserve. Shoot a
 
 After securing an area, press **F** beside a car and drive to the next marker. Stop and press **F** to exit. After the fifth defense, drive to Foundry Landing, get out, and press **F** next to the helicopter to evacuate. Death or a wreck restarts the current checkpoint. Switching out of Zombie mode ends the run and restores free roam.
 
-## Team PvP
+## PvP · Cash Heist
 
-Open **Esc → Settings → Play mode → PvP**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room**, shares the six-character **Room ID**, then chooses **Enter match**. Guests enter that ID and choose **Join room**; they'll enter the match automatically once connected. Click the scene to aim with the mouse. Both teams have two slots; if the team you want is full, select the other team or choose **Either team**.
+Open **Esc → Settings → Play mode → PvP · Cash Heist**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room**, shares the six-character **Room ID**, then chooses **Enter match**. Guests enter that ID and choose **Join room**. Both teams have two slots.
 
 All players must connect to the **same running room server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
 
-**Blue Team** spawns side by side on **Orchard Avenue in Civic Center**. **Red Team** spawns side by side on **Ash Street in Ironworks**. Each player returns to the same fixed spot when they respawn. Open **M** for the city map: the white arrow is you, and Blue and Red arrows show the other players' live positions and facing directions.
-
-Players start with **100 HP**. A head hit deals **5 HP**, a body hit **3 HP**, and a leg hit **1 HP**. Teal targets earn **1 point** for the shooter and their team per hit. Hitting an enemy deducts **5 points** from that player and their team. Friendly fire is off. Players drop a medkit where they fall; walking over it while injured restores up to **35 HP**. Switch to **Single player** in Settings to return to your street job.
-
-### Cash Heist
-
-The host selects **Cash Heist** under **Host rules** before creating a PvP room. Guests inherit the host's rules. Three crates are marked on the map, and only one hides the cash. Check rooftops and the Old Quarter station platforms. Stand near a crate and press **E** to open it. When found, the cash goes to the finder, all crates disappear, and both teams are notified. The ATM appears on the map as **A**; opponents see the carrier's last reported cash position every three seconds.
+Three green beams mark the unopened crates without revealing which one holds the cash. Check rooftops and the Old Quarter station platforms. Stand near a crate and press **E** to open it. When the cash is found, the crates and green beams disappear. A red beam and a red **$** on the map track the cash in real time for both teams, even when it is dropped. The ATM appears on the map as **A**. Only deposits score points.
 
 Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Letting go or moving out of range resets the timer. Each deposit earns one team point; the first team to **three deposits** wins. Shots and grenades can move the ATM, but it cannot be destroyed. Press **G** to throw a grenade with a six-second cooldown. The blast pushes players, dropped cash, and the ATM. On death, you drop the cash and respawn at a random clear spot within roughly **50 metres**. Anyone can pick up dropped cash with **E**.
 
-### Zombie Co-op
+## Zombie Multiplayer
 
-Under **PvP → Host rules**, choose **Zombie Co-op · 1–4** (or its **Debug (5s)** variant) before creating a room. Choose **Either team** when joining; all survivors cooperate, regardless of lobby slots. Rifles and grenades cannot hurt teammates. The host drives the shared vehicle and presses **F** to bring everyone aboard or disembark together. Defend all five districts and have the host board the helicopter to extract the whole group. Downed teammates respawn near the current checkpoint.
+Open **Esc → Settings → Play mode → Zombie Multiplayer**. The host picks **Last Light** or **Debug (5s)**, clicks **Create room**, shares the six-character **Room ID**, then clicks **Enter match**. Up to three guests select the same play mode, enter the ID and click **Join room**. Everyone is on the same team. Downed teammates respawn near the current checkpoint.
 
-### PvP on Vercel or another static host
+The squad starts on foot. Each time a defense is cleared, the convoy unlocks for the trip to the next district or the extraction point. The host presses **F** near the convoy to board together and presses **F** at the destination to get everyone out. You cannot reboard during the next defense. After clearing all five districts, the host boards the helicopter to extract the squad.
 
-The static deployment serves `dist/` and does not run the room endpoint configured in `vite.config.js`. Keep the game on Vercel and deploy the room server separately:
+### Multiplayer on Vercel or another static host
+
+The static deployment serves `dist/` and does not run the room endpoint configured in `vite.config.js`. PvP and Zombie Multiplayer use the same room server. Deploy the current server version to enable both modes:
 
 1. Create a long-running Node.js web service on a host that supports WebSockets and provides a public HTTPS URL. Set its root to `three-js-gta` (or the repository root if it contains `package.json`), use `npm ci --omit=dev` to install, and `npm start` to run it. Run a **single instance** because rooms are stored in memory. The server uses the host's `PORT` (default `8787`); `GET /healthz` is its health check.
 2. Set `PVP_ALLOWED_ORIGINS` on the room service to your public game origin, for example `https://your-game.vercel.app`. To allow multiple game domains, separate their origins with commas. Use exact origins without paths.

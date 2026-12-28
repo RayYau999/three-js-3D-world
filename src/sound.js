@@ -82,6 +82,14 @@ export class Sound {
       this.tone(349, 0.4, 0.12, 'sawtooth');
     }
     if (name === 'impact') this.tone(102, 0.17, 0.27, 'triangle', 0, 37);
+    if (name === 'glass') {
+      this.tone(1680, 0.14, 0.16, 'triangle', 0, 610);
+      this.tone(2740, 0.09, 0.11, 'square', 0.022, 1510);
+    }
+    if (name === 'hydrant') {
+      this.tone(129, 0.23, 0.24, 'sawtooth', 0, 52);
+      this.tone(620, 0.38, 0.10, 'triangle', 0.04, 345);
+    }
     if (name === 'train') {
       this.tone(784, 0.38, 0.12, 'sine');
       this.tone(1047, 0.46, 0.12, 'sine', 0.17);

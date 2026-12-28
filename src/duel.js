@@ -9,12 +9,7 @@ import { Outbreak, outbreakHit, OUTBREAK_START, validOutbreakState } from './out
 import { grenadeForce, GRENADE_RADIUS, grenadeVolley } from './grenades.js';
 
 const DAMAGE = { head: 5, body: 3, legs: 1 };
-const TARGET_HP = 4;
 const MEDKIT_LIMIT = 24;
-const TARGET_LOCATIONS = [[-4.8, 0.1, 10], [4.8, 2.4, 17], [-5.7, 0.8, 39], [6.5, 1.4, 50],
-  [-2.7, 0.4, 66], [3.2, 1.3, 83], [5.1, 0.8, -9], [-4.7, 1.5, -25], [25, 0.25, 5], [-27, 0.25, -5],
-  [140.2, 0.9, -153], [147.8, 0.4, -133], [75.7, 0.8, -112],
-  [-75.8, 0.9, 155], [-68.2, 0.4, 133], [-3.6, 0.8, 112]];
 const validNumber = (n, low, high) => Number.isFinite(n) && n >= low && n <= high;
 const validSlot = (n) => Number.isInteger(n) && n >= 0 && n < MATCH_SIZE;
 const validVector = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -54,11 +49,10 @@ function restoreCable(cable) {
 
 export function createDuel({ role, slot, scene, world, city, movement, spawn, send, rules, game, onShot, onHurt, onNotice, onBlast }) {
   const host = role === 'host';
-  const outbreakRoom = host && (rules === 'outbreak' || rules === 'outbreak-debug');
-  const starts = TEAM_SPAWNS.map(({ x, z }, index) => {
+  const outbreakRoom = rules === 'outbreak' || rules === 'outbreak-debug';
+  const starts = TEAM_SPAWNS.map((_, index) => {
     if (outbreakRoom) return new THREE.Vector3(OUTBREAK_START.x, spawn.y, OUTBREAK_START.z + index * 1.2);
-    if (host && rules === 'heist') return new THREE.Vector3(index < 2 ? -4 : 4, spawn.y, index % 2 === 0 ? -56 : 56);
-    return new THREE.Vector3(x, spawn.y, z);
+    return new THREE.Vector3(index < 2 ? -4 : 4, spawn.y, index % 2 === 0 ? -56 : 56);
   });
   const players = Array(MATCH_SIZE).fill(null);
   const views = new Map();
@@ -90,25 +84,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   ];
   const tracerMaterial = new THREE.LineBasicMaterial({ color: 0xffd18a });
   const tracers = [];
-  const targetGeometry = new THREE.IcosahedronGeometry(0.61, 1);
-  const targetMaterial = new THREE.MeshStandardMaterial({ color: 0x58d9ba, emissive: 0x1e674e, metalness: 0.48 });
-  const targets = TARGET_LOCATIONS.map(([x, y, z]) => {
-    const mesh = new THREE.Mesh(targetGeometry, targetMaterial);
-    const bar = createHealthBar();
-    mesh.position.set(x, spawn.y + y, z);
-    return { mesh, bar, hp: TARGET_HP, respawn: 0 };
-  });
-  function showTargets(show) {
-    for (const { mesh, bar } of targets) {
-      if (show) {
-        scene.add(mesh, bar);
-        movement.surfaces.moving.add(mesh);
-      } else {
-        scene.remove(mesh, bar);
-        movement.surfaces.moving.delete(mesh);
-      }
-    }
-  }
   const kitGeometry = new THREE.BoxGeometry(0.82, 0.3, 0.64);
   const crossGeometry = new THREE.BoxGeometry(0.43, 0.02, 0.12);
   const kitMaterial = new THREE.MeshStandardMaterial({ color: 0x9b3447, emissive: 0x3e101a });
@@ -116,8 +91,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   const origin = new THREE.Vector3();
   const end = new THREE.Vector3();
   const ray = new THREE.Ray();
-  const sphere = new THREE.Sphere(new THREE.Vector3(), 0.61);
-  const intersection = new THREE.Vector3();
   const down = new THREE.Vector3(0, -1, 0);
   const blastDirection = new THREE.Vector3();
   const seatPosition = new THREE.Vector3();
@@ -142,8 +115,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   const local = players[slot];
 
   function startHeist() {
-    showTargets(false);
-    heist = createHeist({ host, scene, world, city, spawn, players, slot, onNotice,
+    heist = createHeist({ host, scene, world, city, spawn, players, slot, onNotice, shotObjects: movement.surfaces.shotObjects,
       onScore(player) {
         player.points++;
         return ++score[player.id % 2];
@@ -161,7 +133,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   }
 
   function startCampaign(debug) {
-    showTargets(false);
     grenades = grenadeVolley(world, scene, MATCH_SIZE);
     campaign = new Outbreak(game, 0, false, {
       remote: !host, debug,
@@ -174,9 +145,8 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     });
   }
 
-  if (outbreakRoom) startCampaign(rules === 'outbreak-debug');
-  else if (host && rules === 'heist') startHeist();
-  else showTargets(true);
+  if (host && outbreakRoom) startCampaign(rules === 'outbreak-debug');
+  else if (host) startHeist();
 
   function createView(id) {
     const model = new THREE.Group();
@@ -211,6 +181,9 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   }
 
   function drawShot(packet) {
+    if (!host && packet.scenery && validVector(packet.scenery.from) && validVector(packet.scenery.point)) {
+      game.impacts.receive(packet.scenery.from, packet.scenery.point, packet.scenery.effect);
+    }
     const mine = packet.shooter === slot;
     if (mine) {
       kick = Math.min(0.12, kick + 0.07);
@@ -269,7 +242,9 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     const others = players.filter((player) => player && player !== shooter);
     const impact = shooter.motion.shotHit(origin, direction, SHOT_RANGE,
       (collider) => !others.some(({ motion }) => motion.ownsCollider(collider)));
-    let range = impact?.timeOfImpact ?? SHOT_RANGE;
+    const colliderDistance = impact?.timeOfImpact ?? SHOT_RANGE;
+    const surface = game.impacts.trace(origin, direction, Math.min(SHOT_RANGE, colliderDistance + 0.65));
+    let range = Math.min(colliderDistance, surface?.distance ?? SHOT_RANGE);
     ray.set(origin, direction);
     let victim = null;
     let zone;
@@ -281,18 +256,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       victim = player;
       zone = hit.zone;
     }
-    if (heist && !victim) heist.shootAtm(impact?.collider, direction);
-    let targetHit = null;
-    for (const target of heist || campaign ? [] : targets) {
-      if (target.hp === 0) continue;
-      sphere.center.copy(target.mesh.position);
-      if (!ray.intersectSphere(sphere, intersection)) continue;
-      const distance = origin.distanceTo(intersection);
-      if (distance >= range) continue;
-      targetHit = target;
-      victim = null;
-      range = distance;
-    }
+    if (heist && !victim && colliderDistance <= range + 0.15) heist.shootAtm(impact?.collider, direction);
     let infected = null;
     let infectedHit = false;
     if (campaign) {
@@ -306,24 +270,16 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       }
       if (infected) infectedHit = campaign.hit(infected, { neck: 150, head: 55, body: 34, legs: 17 }[zone], zone, shooter.motion);
     }
+    const scenery = !victim && !infected && surface ? { from: origin.toArray(), point: surface.point.toArray(),
+      effect: game.impacts.hit(surface) } : undefined;
     if (victim && (victim.id % 2 === shooter.id % 2 || victim.protection > 0)) victim = null;
     end.copy(origin).addScaledVector(direction, range);
     origin.addScaledVector(right, 0.22).addScaledVector(direction, Math.min(0.55, range * 0.5)).y -= 0.17;
     const packet = { type: 'shot', shooter: shooter.id, victim: victim?.id ?? null,
-      start: origin.toArray(), end: end.toArray(), hit: Boolean(victim || targetHit || infectedHit) };
+      start: origin.toArray(), end: end.toArray(), hit: Boolean(victim || infectedHit), scenery };
     drawShot(packet);
     send(packet);
-    if (targetHit) {
-      if (--targetHit.hp === 0) targetHit.respawn = 3;
-      shooter.points++;
-      score[shooter.id % 2]++;
-    } else if (victim) {
-      if (!heist) {
-        victim.points -= 5;
-        score[victim.id % 2] -= 5;
-      }
-      damage(victim, DAMAGE[zone]);
-    }
+    if (victim) damage(victim, DAMAGE[zone]);
   }
 
   function damage(player, amount) {
@@ -387,13 +343,16 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     upright.rotation.y = Math.PI / 2;
     mesh.add(cross, upright);
     scene.add(mesh);
+    movement.surfaces.shotObjects.add(mesh);
     const kit = { mesh, life: 35, floor: 0 };
     kitViews.set(id, kit);
     return kit;
   }
 
   function removeKit(id) {
-    kitViews.get(id).mesh.removeFromParent();
+    const { mesh } = kitViews.get(id);
+    movement.surfaces.shotObjects.delete(mesh);
+    mesh.removeFromParent();
     kitViews.delete(id);
   }
 
@@ -493,16 +452,13 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       grenades.update(STEP, coopBlast);
     }
     heist?.step();
-    for (const target of targets) {
-      if (target.hp === 0 && (target.respawn -= STEP) <= 0) target.hp = TARGET_HP;
-    }
     updatePickups();
 
     networkTime += STEP;
     const interval = campaign ? 1 / 20 : 1 / 30;
     if (networkTime >= interval) {
       networkTime -= interval;
-      send({ type: 'state', trainTime: game.skytrain.clock, players: players.map(snapshot), score: [...score], targets: targets.map(({ hp }) => hp),
+      send({ type: 'state', trainTime: game.skytrain.clock, players: players.map(snapshot), score: [...score],
         kits: [...kitViews].map(([id, { mesh }]) => [id, ...mesh.position.toArray()]), heist: heist?.snapshot(),
         campaign: campaign ? { mission: campaign.snapshot(), debug: campaign.debug, seated, transport, grenades: grenades.snapshot() } : undefined });
     }
@@ -554,6 +510,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       drawBlast(packet);
       return;
     }
+    if (packet?.type === 'scenery') {
+      game.impacts.sync(packet.state);
+      return;
+    }
     if (packet?.type === 'outbreak-hurt' && packet.slot === slot && campaign) {
       onHurt();
       return;
@@ -561,8 +521,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     if (packet?.type !== 'state' || !Array.isArray(packet.players) || packet.players.length !== MATCH_SIZE ||
       !packet.players[slot] || !packet.players.every((player) => player === null || validPlayer(player)) ||
       !Array.isArray(packet.score) || packet.score.length !== 2 || !packet.score.every(Number.isSafeInteger) ||
-      !Array.isArray(packet.targets) || packet.targets.length !== targets.length ||
-      !packet.targets.every((hp) => validNumber(hp, 0, TARGET_HP)) || !Array.isArray(packet.kits) ||
+      !Array.isArray(packet.kits) ||
       packet.kits.length > MEDKIT_LIMIT || !packet.kits.every((kit) => Array.isArray(kit) && kit.length === 4 &&
         Number.isSafeInteger(kit[0]) && kit.slice(1).every(Number.isFinite)) ||
       (packet.heist !== undefined && !validHeistState(packet.heist))) return;
@@ -603,7 +562,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       grenades.receive(packet.campaign.grenades);
     }
     [score[0], score[1]] = packet.score;
-    targets.forEach((target, index) => { target.hp = packet.targets[index]; });
     const incomingKits = new Set();
     for (const [id, x, y, z] of packet.kits) {
       incomingKits.add(id);
@@ -666,6 +624,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
         respawn(player);
         player.motion.setBounds(campaign.bounds);
       }
+      send({ type: 'scenery', state: game.impacts.snapshot() });
     },
     removePlayer,
     reload() { reload(local); },
@@ -673,12 +632,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     grenade() { if (heist || campaign) local.grenadeTap = true; },
     drawBars(camera) {
       campaign?.drawBars(camera);
-      for (const { mesh, bar, hp } of heist || campaign ? [] : targets) {
-        mesh.visible = hp > 0;
-        mesh.rotation.y += 0.024;
-        const { x, y, z } = mesh.position;
-        drawHealthBar(bar, camera, x, y + 0.87, z, hp, TARGET_HP, 55);
-      }
       for (const [id, { model, bar }] of views) {
         if (seated) { bar.visible = false; continue; }
         const { x, y, z } = model.position;
@@ -715,11 +668,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       campaign?.dispose();
       grenades?.dispose();
       if (host) local.motion.setEnabled(true);
-      showTargets(false);
       for (const id of kitViews.keys()) removeKit(id);
       for (const [geometry] of bodyParts) geometry.dispose();
-      for (const material of [...armor, dark, visor, tracerMaterial, targetMaterial, kitMaterial, crossMaterial]) material.dispose();
-      for (const geometry of [targetGeometry, kitGeometry, crossGeometry]) geometry.dispose();
+      for (const material of [...armor, dark, visor, tracerMaterial, kitMaterial, crossMaterial]) material.dispose();
+      for (const geometry of [kitGeometry, crossGeometry]) geometry.dispose();
       for (const { line } of tracers) {
         line.removeFromParent();
         line.geometry.dispose();

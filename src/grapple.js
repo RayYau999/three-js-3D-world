@@ -29,49 +29,69 @@ export function createGrappleSurfaces(city) {
   caster.firstHitOnly = true;
   const hits = [];
   const fixed = [];
+  const bulletSurfaces = [];
   const moving = new Set();
+  const shotObjects = new Set();
   const direction = new THREE.Vector3();
   const eligible = (mesh) => mesh.isMesh && mesh.material.visible && mesh.material.depthWrite &&
     mesh.material.opacity > 0 && mesh.parent?.name !== 'ground';
+  const shootable = (mesh) => mesh.isMesh && mesh.visible && mesh.material.visible && mesh.material.opacity > 0 &&
+    !mesh.userData.impactEffect && (mesh.material.depthWrite || mesh.material.userData.breakableGlass);
 
   for (const root of city.grappleSurfaces) {
     root.updateMatrixWorld();
     root.traverseVisible((mesh) => {
-      if (!eligible(mesh)) return;
+      if (!eligible(mesh) && !shootable(mesh)) return;
       if (mesh.geometry.attributes.position.count > 500) {
         mesh.geometry.boundsTree = new MeshBVH(mesh.geometry);
         mesh.raycast = acceleratedRaycast;
       }
-      fixed.push(mesh);
+      if (eligible(mesh)) fixed.push(mesh);
+      if (shootable(mesh)) bulletSurfaces.push(mesh);
     });
   }
   moving.add(city.core);
 
-  function cast(origin, aim, range) {
+  function cast(origin, aim, range, bullets = false) {
     caster.set(origin, aim);
     caster.far = range;
     hits.length = 0;
-    caster.intersectObjects(fixed, false, hits);
-    const first = hits[0];
+    caster.intersectObjects(bullets ? bulletSurfaces : fixed, false, hits);
+    const first = hits.find(({ object }) => object.visible);
     let best = first;
-    for (const root of moving) {
-      if (!root.visible || !root.parent || root.position.distanceToSquared(origin) > (range + 10) ** 2) continue;
+    let hitRoot = null;
+    const inspect = (root) => {
+      if (!root?.visible || !root.parent || root.position.distanceToSquared(origin) > (range + 10) ** 2) return;
+      if (bullets && (root.userData.actor || root.userData.noBulletMark)) return;
       root.updateMatrixWorld();
       root.traverseVisible((mesh) => {
-        if (!eligible(mesh)) return;
+        if (!(bullets ? shootable(mesh) : eligible(mesh))) return;
         hits.length = 0;
         caster.far = best?.distance ?? range;
         mesh.raycast(caster, hits);
-        for (const hit of hits) if (!best || hit.distance < best.distance) best = hit;
+        for (const hit of hits) if (!best || hit.distance < best.distance) {
+          best = hit;
+          hitRoot = root;
+        }
       });
-    }
-    return { hit: best, moving: best !== first };
+    };
+    for (const root of moving) inspect(root);
+    if (bullets) for (const root of shotObjects) inspect(root);
+    return { hit: best, root: hitRoot };
   }
 
   return {
-    moving,
+    moving, shotObjects,
+    shoot(origin, aim, range) {
+      const { hit, root } = cast(origin, aim, range, true);
+      if (!hit?.face) return null;
+      hit.root = root;
+      hit.worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+      if (hit.worldNormal.dot(aim) > 0) hit.worldNormal.negate();
+      return hit;
+    },
     pick(origin, aim, range) {
-      const { hit, moving: dynamic } = cast(origin, aim, range);
+      const { hit, root: dynamic } = cast(origin, aim, range);
       if (!hit || !hit.face || hit.distance <= 0) return null;
       const mesh = hit.object;
       const localNormal = hit.face.normal.clone();

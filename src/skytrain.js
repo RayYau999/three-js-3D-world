@@ -8,6 +8,7 @@ const SPACING = 10.45;
 const UP = new THREE.Vector3(0, 1, 0);
 const bodyPaint = '#d1dedd', trim = '#1e3642', stripe = '#1faeae';
 const panes = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.36, shininess: 100 });
+panes.userData.breakableGlass = 'box';
 const signs = ['CW', 'CCW'];
 
 function carriageModel(end) {

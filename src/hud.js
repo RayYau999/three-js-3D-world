@@ -3,10 +3,11 @@ import { clamp, distance } from './geometry.js';
 import { district, streetName, STREETS, ROAD, EDGE, GARAGE } from './city.js';
 import { cars } from './models.js';
 import { createPeerLobby } from './peer.js';
-import { MATCH_SIZE, ROOM_ID_LENGTH, TEAM_SPAWNS } from './teams.js';
+import { MATCH_SIZE, ROOM_ID_LENGTH } from './teams.js';
 import { routes, stations } from './skyline.js';
 
 const teamColors = { Blue: '#78b9ff', Red: '#f58a7f' };
+const isRoomMode = (mode) => mode === 'pvp' || mode === 'zombie-multiplayer';
 
 const paths = {
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 6.5v5.8l3.8 2.2"/>',
@@ -267,9 +268,6 @@ function mapPaint(canvas, game, full) {
     if (game.waypoint) marker(game.waypoint, '#92ded0', '×', true);
   } else if (game.duel.heist) {
     for (const { position, color, label } of game.duel.heist.markers) marker(position, color, label, true);
-  } else {
-    marker(TEAM_SPAWNS[0], teamColors.Blue, 'B');
-    marker(TEAM_SPAWNS[1], teamColors.Red, 'R');
   }
   for (const car of game.duel ? [] : game.vehicles) {
     if (car.mode !== 'police' || car.hp <= 0) continue;
@@ -359,8 +357,7 @@ export class HUD {
     this.lobbyPanel.className = 'pvp-lobby';
     this.lobbyPanel.innerHTML = `
       <label class="play-mode-row" for="pvp-rules">Host rules <select id="pvp-rules">
-        <option value="duel">Team Duel</option><option value="heist">Cash Heist</option>
-        <option value="outbreak">Zombie Co-op · 1–4</option><option value="outbreak-debug">Zombie Co-op · Debug (5s)</option></select></label>
+         <option value="outbreak">Last Light</option><option value="outbreak-debug">Debug (5s)</option></select></label>
       <label class="play-mode-row" for="pvp-team">Team <select id="pvp-team">
         <option value="Any">Either team</option><option value="Blue">Blue · Civic Center</option>
         <option value="Red">Red · Ironworks</option></select></label>
@@ -370,8 +367,10 @@ export class HUD {
         <button id="pvp-copy" disabled>Copy room ID</button><button id="pvp-leave" disabled>Leave room</button></div>
       <p id="pvp-status" role="status">No room joined.</p>`;
     this.lobby = createPeerLobby(this.lobbyPanel, {
+      getMode: () => game.playMode,
       onReady: (role, slot) => {
-        game.startDuel(role, slot, this.lobby.send, this.lobbyPanel.querySelector('#pvp-rules').value);
+        const rules = game.playMode === 'pvp' ? 'heist' : this.lobbyPanel.querySelector('#pvp-rules').value;
+        game.startDuel(role, slot, this.lobby.send, rules);
         if (role === 'host') this.open('settings');
         else this.close({ capturePointer: false });
       },
@@ -379,7 +378,7 @@ export class HUD {
       onPeerLeave: (slot) => game.duel?.removePlayer(slot),
       onClose: () => {
         game.stopDuel();
-        if (game.playMode === 'pvp') this.open('settings');
+        if (isRoomMode(game.playMode)) this.open('settings');
       },
       onMessage: (packet, slot) => {
         game.duel?.receive(packet, slot);
@@ -388,8 +387,9 @@ export class HUD {
     });
     this.overlay.addEventListener('change', (e) => {
       if (e.target.id !== 'play-mode') return;
+      if (game.playMode === e.target.value) return;
       game.playMode = e.target.value;
-      if (game.playMode !== 'pvp') this.lobby.close();
+      this.lobby.close();
       game.stopOutbreak();
       if (game.playMode === 'zombie' || game.playMode === 'zombie-debug') game.startOutbreak();
       this.renderMenu();
@@ -570,20 +570,25 @@ export class HUD {
         <option value="single" ${g.playMode === 'single' ? 'selected' : ''}>Single player</option>
         <option value="zombie" ${g.playMode === 'zombie' ? 'selected' : ''}>Zombie · Last Light</option>
         <option value="zombie-debug" ${g.playMode === 'zombie-debug' ? 'selected' : ''}>Zombie · Debug (5s)</option>
-        <option value="pvp" ${g.playMode === 'pvp' ? 'selected' : ''}>PvP · up to four players</option></select></label>
+        <option value="zombie-multiplayer" ${g.playMode === 'zombie-multiplayer' ? 'selected' : ''}>Zombie Multiplayer · 1–4</option>
+        <option value="pvp" ${g.playMode === 'pvp' ? 'selected' : ''}>PvP · Cash Heist</option></select></label>
         ${button('sound', g.sound.muted ? 'mute' : 'sound', 'Game audio', g.sound.muted ? 'OFF' : 'ON')}
          ${button('radio', 'radio', 'Dusk FM · 98.6', g.sound.radio ? 'ON' : 'OFF')}</div>
         <div id="lobby-slot"></div>${g.duel ? `<button class="primary-row" data-action="close">${icon('play', 17)} Enter match ${icon('arrow', 18)}</button>` : ''}</section>`;
-      if (g.playMode === 'pvp') get('lobby-slot').append(this.lobbyPanel);
-      if (g.duel?.campaign) get('lobby-slot').insertAdjacentHTML('afterbegin',
-        '<p class="help-note">Zombie Co-op · Everyone is on the same team. The host drives and uses F to board or leave the convoy together.</p>');
+      if (isRoomMode(g.playMode)) {
+        this.lobbyPanel.querySelector('label[for="pvp-rules"]').hidden = g.playMode === 'pvp';
+        this.lobbyPanel.querySelector('label[for="pvp-team"]').hidden = g.playMode === 'zombie-multiplayer';
+        get('lobby-slot').append(this.lobbyPanel);
+      }
+      if (g.playMode === 'zombie-multiplayer') get('lobby-slot').insertAdjacentHTML('afterbegin',
+        '<p class="help-note">Everyone starts on foot and plays on the same team. Clear each defense to unlock the convoy, then have the host press F to board together.</p>');
       if (g.outbreak) get('lobby-slot').innerHTML = `<p class="help-note">${g.outbreak.debug
         ? 'Hold each amber square on foot for five seconds, then drive to the next. Bosses spawn, but defeating them is optional in Debug mode.'
         : 'Captain Vale needs five districts secured. Hold each amber square on foot for three minutes, then drive to the next. Press F to use a car or open a supply crate.'}</p>
         <button class="primary-row" data-action="close">${icon('play', 17)} Continue Last Light ${icon('arrow', 18)}</button>`;
     } else if (g.menu === 'help') {
       const row = (key, label) => `<div class="binding"><span>${label}</span><kbd>${key}</kbd></div>`;
-      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('MOUSE / DRAG', 'Aim')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump / wall climb')}${row('C', 'Hold to crouch or slide')}${row('RMB', 'Grapple / swing')}${row('LMB / J', 'Rifle fire')}${row('R', 'Reload (50 rounds)')}${row('E / X', 'Reel in / slack')}${row('F', 'Enter vehicle')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">Jump while moving into a wall to climb up to three storeys. Hold right mouse to grapple, swing with WASD, then let go to fly. Hold crouch at running speed to slide to a stop. In PvP, targets earn a point per hit and hits to your opponent cost them five points.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
+      this.overlay.innerHTML = `<section class="menu-panel help-panel" role="dialog" aria-modal="true" aria-label="Game controls"><div class="dialog-head"><div><div class="overline"><i></i> FIELD MANUAL</div><h2>Controls<span>.</span></h2></div><button class="icon-btn" data-action="${closeAction}" aria-label="Close controls">${icon('cross')}</button></div><div class="bind-grid"><div><h3>${icon('car')} Driving</h3>${row('W / ↑', 'Accelerate')}${row('S / ↓', 'Brake / reverse')}${row('A D / ← →', 'Steer')}${row('SPACE', 'Handbrake')}${row('F', 'Exit vehicle')}${row('H / CLICK', 'Horn')}${row('C', 'Camera view')}${row('R', 'Toggle radio')}</div><div><h3>${icon('walk')} On foot</h3>${row('W A S D', 'Move')}${row('MOUSE / DRAG', 'Aim')}${row('SHIFT', 'Sprint')}${row('SPACE', 'Jump / wall climb')}${row('C', 'Hold to crouch or slide')}${row('RMB', 'Grapple / swing')}${row('LMB / J', 'Rifle fire')}${row('R', 'Reload (50 rounds)')}${row('E / X', 'Reel in / slack')}${row('F', 'Enter vehicle')}${row('M / ESC', 'Map / pause')}</div></div><p class="help-note">Jump while moving into a wall to climb up to three storeys. Hold right mouse to grapple, swing with WASD, then let go to fly. Hold crouch at running speed to slide to a stop. In Cash Heist, follow green beams to crates and the red beam to the cash.</p><button class="primary-row" data-action="${closeAction}">Got it ${icon('arrow', 18)}</button></section>`;
     } else if (g.menu === 'map') {
       this.overlay.innerHTML = `
         <section class="menu-panel map-panel" role="dialog" aria-modal="true" aria-label="City map">
@@ -602,9 +607,9 @@ export class HUD {
                 ${g.mission ? `<span class="overline amber">LAST LIGHT · ${g.mission.round}/5</span><h4>${g.objective.name}</h4>
                 <p id="atlas-mission-text">${g.mission.instruction}</p><small id="atlas-mission-progress">${g.mission.progress}</small><hr/><p id="atlas-mission-radio"></p>
                <div class="legend"><span><b class="amber">◆</b>Objective</span><span><b class="teal">C</b>Vehicle</span><span><b>!</b>Boss</span></div>` :
-                g.duel ? `<span class="overline amber">${g.duel.heist ? 'CASH HEIST' : 'PVP'}</span><h4 id="atlas-score">${g.duel.score}</h4><p>Blue · Red</p>
+                g.duel ? `<span class="overline amber">CASH HEIST</span><h4 id="atlas-score">${g.duel.score}</h4><p>Blue · Red</p>
                 <div class="legend"><span><b>➤</b>You</span><span><b class="team-blue">➤</b>Blue player</span><span><b class="team-red">➤</b>Red player</span></div>
-                <p>${g.duel.heist ? '1–3 — Cash crates<br>A — ATM · $ — Cash<br>Enemy cash position updates every 3s.' : 'B — Civic Center spawn<br>R — Ironworks spawn'}</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
+                <p>Green 1–3 — Unopened crates<br>Red $ — Live cash location<br>A — ATM</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
                <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
                <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>`}
             </aside>
@@ -792,17 +797,18 @@ export class HUD {
     }
     const vehicleControl = !g.duel || g.duel.host && Boolean(g.duel.campaign);
     const nearby = vehicleControl && !car && g.nearestCar();
+    const canUseVehicle = vehicleControl && (car || !g.convoyLocked || mission?.canBoard);
     const rail = !car && !g.duel?.seated && g.skytrain.hint(g.footPlayer.current, g.defenseBoundary);
     const trainDoor = rail && !g.defenseBoundary && g.skytrain.atDoor(g.footPlayer.current);
     if (trainDoor) {
       this.set('interact-label', trainDoor.inside ? 'Exit train' : 'Board train');
       this.set('touch-interact', trainDoor.inside ? 'Exit' : 'Board');
     }
-    get('touch-interact').hidden = !vehicleControl && !trainDoor;
+    get('touch-interact').hidden = !canUseVehicle && !trainDoor;
     get('touch-heist').hidden = !heist;
     get('touch-grenade').hidden = !canThrow;
     this.root.classList.toggle('grenades', canThrow);
-    get('interact-label').parentElement.hidden = !vehicleControl && !trainDoor;
+    get('interact-label').parentElement.hidden = !canUseVehicle && !trainDoor;
     const ctx = get('context');
     const heistHint = heist?.hint;
     ctx.hidden = !nearby && !supply && !mission?.canBoard && !heistHint && !rail;
@@ -810,6 +816,7 @@ export class HUD {
     else if (rail) ctx.textContent = rail;
     else if (mission?.canBoard) ctx.innerHTML = '<kbd>F</kbd> Board rescue helicopter';
     else if (supply) ctx.innerHTML = '<kbd>F</kbd> Open supply crate';
+    else if (nearby && g.convoyLocked) ctx.textContent = 'Convoy locked until the defense is clear';
     else if (nearby) ctx.innerHTML = `<kbd>F</kbd> Enter ${cars[nearby.type].name}`;
     const reticle = get('aim-reticle');
     reticle.hidden = !!car || Boolean(riding);

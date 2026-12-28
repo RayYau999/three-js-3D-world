@@ -203,6 +203,7 @@ export class Outbreak {
       reach: variant.reach, damage: variant.damage,
       h: Math.atan2(g.pos.x - point.x, point.z - g.pos.z) });
     enemy.model.root.scale.setScalar(scale);
+    enemy.model.root.userData.actor = true;
     enemy.model.root.rotation.set(0, -enemy.h, 0);
     g.placePerson(enemy);
     g.scene.add(enemy.model.root, enemy.bar);
@@ -406,7 +407,8 @@ export class Outbreak {
   beginArrival() {
     this.phase = 'arrival';
     this.perimeter.visible = false;
-    this.transmit('You are at the perimeter. Get out inside the amber square to start the defense.');
+    this.transmit(this.party && this.index === 0 ? 'The squad starts on foot. Clear this district to unlock the convoy.' :
+      'You are at the perimeter. Get out inside the amber square to start the defense.');
   }
 
   board() {

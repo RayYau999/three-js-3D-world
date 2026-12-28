@@ -98,6 +98,9 @@ function sign(b, art, f, key, u, y, out, w, h) {
   panel(b, f, u, y, out, w, h, '#ffffff', art.signs.material, art.signs.items.get(key));
 }
 
+const doorGlass = glass.clone();
+doorGlass.userData.breakableGlass = 'quad';
+
 function shop(b, art, f, width, index, awning = true) {
   const name = stores[index],
     doors = Math.max(2, Math.floor(width / 3.2));
@@ -110,7 +113,7 @@ function shop(b, art, f, width, index, awning = true) {
   trim(b, f, 0, 3.72, 0.23, width, 0.99, 0.42, '#373c40');
   sign(b, art, f, `shop${index}`, 0, 3.71, 0.455, Math.min(width - 0.25, 13), 0.9);
   const door = -width * 0.25;
-  panel(b, f, door, 1.45, 0.16, 1.27, 2.39, '#546063', glass);
+  panel(b, f, door, 1.45, 0.16, 1.27, 2.39, '#546063', doorGlass);
   trim(b, f, door + 0.42, 1.37, 0.19, 0.047, 0.45, 0.06, '#d7c6a9');
   if (awning) {
     const n = Math.max(6, Math.round(width / 0.84));
@@ -173,10 +176,17 @@ function waterTower(b, x, y, z, r = 1.5) {
     b.tube([x, y + a, z], [x, y + a + 0.1, z], r + 0.045, r + 0.045, 12, '#44444a');
   b.tube([x, y + 5.25, z], [x, y + 6.05, z], r + 0.22, 0.15, 12, '#49505b');
 }
-function escape(b, f, u, h) {
+function escape(b, city, f, u, h) {
+  const yaw = Math.atan2(f.nx, f.nz);
+  const box = (along, height, out, w, h, d, roll = 0) => {
+    const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, roll, 'YXZ'));
+    city.balconies.push({ position: facadePoint(f, along, height, out), w, h, d, rotation });
+  };
   for (let y = 7.6; y < h - 1; y += 3.05) {
     trim(b, f, u, y, 0.68, 3.3, 0.16, 1.25, '#40434b');
+    box(u, y, 0.68, 3.3, 0.16, 1.25);
     trim(b, f, u, y + 0.81, 1.28, 3.3, 0.08, 0.08, '#41474c');
+    box(u, y + 0.43, 1.28, 3.3, 0.82, 0.08);
     for (let j = 0; j < 7; j++) trim(b, f, u - 1.6 + j * 0.53, y + 0.42, 1.28, 0.045, 0.78, 0.045, '#454950');
     for (const dir of [-1, 1]) trim(b, f, u + dir * 1.61, y + 0.8, 0.66, 0.07, 0.07, 1.24, '#464a50');
     if (y + 3.1 < h) {
@@ -191,6 +201,9 @@ function escape(b, f, u, h) {
         );
       for (let j = 0; j < 9; j++)
         trim(b, f, u - 1.23 + (2.46 * j) / 8, y + 0.22 + (2.8 * j) / 8, 0.73, 0.24, 0.055, 0.85, '#44464d');
+      const slope = Math.atan2(2.8, 2.46);
+      box(u + Math.sin(slope) * 0.04, y + 1.62 - Math.cos(slope) * 0.04, 0.73,
+        Math.hypot(2.46, 2.8), 0.08, 0.85, slope);
     }
   }
 }
@@ -455,15 +468,22 @@ function signal(b, art, city, x, z, side) {
   }
   sign(b, art, { x: xx - side * 0.9, z: zz, nx: 0, nz: side }, 'street', 0, 4.45, 0.08, 1.94, 0.39);
 }
-function streetFurniture(b, art, f, w, rng) {
+function streetFurniture(b, city, f, w, rng) {
   const u = w * 0.3;
   if (rng() < 0.45) {
     // Cast-iron hydrant and side caps.
     const p = facadePoint(f, u, 0, 3.05),
       [x, , z] = p;
-    b.tube([x, 0.18, z], [x, 0.98, z], 0.18, 0.16, 8, '#b55f45');
-    b.tube([x, 0.94, z], [x, 1.11, z], 0.21, 0.09, 8, '#bf7052');
-    b.tube([x - 0.25, 0.68, z], [x + 0.25, 0.68, z], 0.105, 0.105, 8, '#ae654f');
+    const fixture = new Batch();
+    fixture.tube([0, 0.18, 0], [0, 0.96, 0], 0.18, 0.16, 8, '#b55f45');
+    fixture.tube([-0.25, 0.68, 0], [0.25, 0.68, 0], 0.105, 0.105, 8, '#ae654f');
+    const root = fixture.build(city.fixtures);
+    root.position.set(x, 0, z);
+    const crown = new Batch();
+    crown.tube([0, 0.94, 0], [0, 1.11, 0], 0.21, 0.09, 8, '#bf7052');
+    const cap = crown.build(root).children[0];
+    for (const mesh of [root.children[0], cap]) mesh.userData.hydrant = city.hydrants.length;
+    city.hydrants.push({ root, cap });
   } else if (rng() < 0.48) {
     trim(b, f, u, 0.84, 2.7, 0.085, 1.32, 0.085, '#697078');
     trim(b, f, u, 1.55, 2.7, 0.27, 0.39, 0.19, '#58636b');
@@ -597,8 +617,8 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
           trim(b, face, s * 3.18, 0.83, 0.55, 0.19, 0.15, 0.19, '#55565a');
         }
       }
-      if (h >= 3 && (features.blade || rng() < 0.35)) escape(b, face, -w * 0.23, Math.min(top, 23));
-      streetFurniture(b, art, face, w, rng);
+      if (h >= 3 && (features.blade || rng() < 0.35)) escape(b, city, face, -w * 0.23, Math.min(top, 23));
+      streetFurniture(b, city, face, w, rng);
     }
   }
   if (features.board) {
@@ -687,7 +707,7 @@ function warehouse(b, art, city, x, z) {
       back = zz - d / 2;
     b.quad([a, 7.05, front], [e, 9.12, front], [e, 9.12, back], [a, 7.05, back], '#75848b');
     b.tri([a, 7.05, front], [e, 7.05, front], [e, 9.12, front], '#656a70');
-    b.quad([e, 7.05, front], [e, 7.05, back], [e, 9.12, back], [e, 9.12, front], '#7a8e97', glass);
+    b.quad([e, 7.05, front], [e, 7.05, back], [e, 9.12, back], [e, 9.12, front], '#7a8e97', doorGlass);
   }
   const f = { x: xx, z: zz - d / 2, nx: 0, nz: -1 };
   for (let i = 0; i < 4; i++) {
@@ -796,7 +816,9 @@ function byStairs(x, z) {
 
 export function createCity(scene, art) {
   const rng = random(8051),
-    city = { blocks: [], parks: [], buckets: new Map(), grappleSurfaces: [] };
+    city = { blocks: [], parks: [], balconies: [], hydrants: [], fixtures: new THREE.Group(), buckets: new Map(), grappleSurfaces: [] };
+  city.grappleSurfaces.push(city.fixtures);
+  scene.add(city.fixtures);
   const posts = new Map();
   const cellKey = (x, z) => `${Math.floor(x / STEP)},${Math.floor(z / STEP)}`;
   city.addBlock = (x, z, w, d, h) => {

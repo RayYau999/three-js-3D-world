@@ -127,6 +127,7 @@ export function createCombat(scene, world, movement, options = {}) {
 
   function addDrone(x, y, z, range = 18) {
     const model = new THREE.Group();
+    model.userData.noBulletMark = true;
     const shell = new THREE.Mesh(shellGeometry, armor);
     shell.castShadow = true;
     const ring = new THREE.Mesh(ringGeometry, metal);
@@ -183,7 +184,9 @@ export function createCombat(scene, world, movement, options = {}) {
       const body = collider.parent();
       return !body?.isKinematic() || Boolean(body.userData?.trainCar);
     });
-    let distance = hit?.timeOfImpact ?? SHOT_RANGE;
+    const colliderDistance = hit?.timeOfImpact ?? SHOT_RANGE;
+    const surface = options.impacts?.trace(origin, direction, Math.min(SHOT_RANGE, colliderDistance + 0.65));
+    let distance = Math.min(colliderDistance, surface?.distance ?? SHOT_RANGE);
     let target = null;
     ray.set(origin, direction);
     for (const drone of drones) {
@@ -209,10 +212,11 @@ export function createCombat(scene, world, movement, options = {}) {
       zone = personHit.zone;
       distance = personHit.distance;
     }
-    const vehicleHit = findVehicleHit(ray, distance);
+    const vehicleHit = findVehicleHit(ray, distance, surface);
     if (vehicleHit) distance = vehicleHit.distance;
     impact.copy(origin).addScaledVector(direction, distance);
     if (vehicleHit) {
+      if (surface?.root === vehicleHit.vehicle.model.root) options.impacts?.hit(surface);
       onVehicleHit(vehicleHit.vehicle);
       hitFlash = 0.18;
     } else if (person) {
@@ -220,8 +224,9 @@ export function createCombat(scene, world, movement, options = {}) {
     } else if (target) {
       damageDrone(target, 1);
       hitFlash = 0.18;
-    } else if (hit) {
-      const body = hit.collider.parent();
+    } else {
+      if (surface) options.impacts?.hit(surface);
+      const body = colliderDistance <= distance + 0.15 ? hit?.collider.parent() : null;
       if (body?.isDynamic()) {
         const crate = (limitedAmmo ? supplies : crates).find((entry) => entry.body.handle === body.handle);
         if (crate) damageCrate(crate);
@@ -265,6 +270,7 @@ export function createCombat(scene, world, movement, options = {}) {
     const floor = movement.shotHit(position, new THREE.Vector3(0, -1, 0), 150);
     const base = floor ? position.y - floor.timeOfImpact + 0.25 : GROUND_LEVEL + 0.25;
     scene.add(mesh);
+    movement.surfaces.shotObjects?.add(mesh);
     pickups.push({ mesh, medical, base, angle: 0, life: SUPPLY_RESPAWN });
   }
 
@@ -286,6 +292,7 @@ export function createCombat(scene, world, movement, options = {}) {
         options.onPickup(medical, medical ? MEDKIT_HP : AMMO_PACK);
       }
       if (collected || pickup.life <= 0) {
+        movement.surfaces.shotObjects?.delete(mesh);
         scene.remove(mesh);
         pickups.splice(i, 1);
       }
@@ -457,7 +464,10 @@ export function createCombat(scene, world, movement, options = {}) {
         group.traverse((object) => object.geometry?.dispose());
       }
       supplies.length = 0;
-      for (const { mesh } of pickups) scene.remove(mesh);
+      for (const { mesh } of pickups) {
+        movement.surfaces.shotObjects?.delete(mesh);
+        scene.remove(mesh);
+      }
       pickups.length = 0;
       for (const { x, y = GROUND_LEVEL, z } of points) addCrate(x, y + 0.73, z, 1.32, true);
     },

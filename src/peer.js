@@ -15,7 +15,7 @@ function getRoomEndpoint() {
   return url;
 }
 
-export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClose, onMessage }) {
+export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeave, onClose, onMessage }) {
   const element = (name) => root.querySelector(`#pvp-${name}`);
   const hostButton = element('host');
   const joinButton = element('join');
@@ -42,6 +42,10 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
 
   function showRoom() {
     if (!room) return;
+    if (room.mode === 'zombie-multiplayer') {
+      show(`${ready ? 'Survivor squad' : 'Connecting to the host…'} · ${roster.length}/${MATCH_SIZE} players.`);
+      return;
+    }
     const blue = roster.filter((slot) => teamForSlot(slot) === 'Blue').length;
     const red = roster.length - blue;
     const state = ready ? `You are on ${teamForSlot(room.slot)} Team.` : 'Connecting to the host…';
@@ -81,7 +85,8 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
       signal({ type: 'remove', to: peer.slot });
       disposePeer(peer);
       if (peer.connected) onPeerLeave(peer.slot);
-      show(`A player on ${teamForSlot(peer.slot)} Team lost the connection. They can rejoin.`);
+      show(room.mode === 'zombie-multiplayer' ? 'A survivor lost the connection. They can rejoin.' :
+        `A player on ${teamForSlot(peer.slot)} Team lost the connection. They can rejoin.`);
     } else {
       close('Could not connect directly to the host. Try joining again.');
     }
@@ -175,6 +180,10 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
   function receive(packet) {
     if (!room) {
       if (packet?.type !== 'room' || !validSlot(packet.slot) || !validSlot(packet.host)) return;
+      if (getMode() === 'zombie-multiplayer' && packet.mode !== 'zombie-multiplayer') {
+        close('This room server does not support Zombie Multiplayer. Update the room server and try again.');
+        return;
+      }
       room = packet;
       input.value = room.id;
       if (isHost()) {
@@ -213,7 +222,8 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
       return;
     }
     socket = connection;
-    const request = { type, room: id, team: teamSelect.value };
+    const mode = getMode();
+    const request = { type, room: id, mode, team: mode === 'pvp' ? teamSelect.value : 'Any' };
     show('Contacting the room server…');
     let opened = false;
     connection.addEventListener('open', () => {
