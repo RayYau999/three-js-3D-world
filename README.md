@@ -79,6 +79,8 @@ Open **Esc → Settings → Play mode → Zombie Multiplayer**. The host picks *
 
 The squad starts on foot. Each time a defense is cleared, the convoy unlocks for the trip to the next district or the extraction point. The host presses **F** near the convoy to board together and presses **F** at the destination to get everyone out. You cannot reboard during the next defense. After clearing all five districts, the host boards the helicopter to extract the squad.
 
+Supplies work the same as in solo Last Light: each player begins with **50 rounds loaded and 250 in reserve**. Defense crates can be shot or opened with **F** by any survivor. Each crate drops either **100 rounds** or a **35 HP medkit**, then respawns after **35 seconds**. Drops go to the player who picks them up; an individual respawn does not refill ammunition.
+
 ### Multiplayer on Vercel or another static host
 
 The static deployment serves `dist/` and does not run the room endpoint configured in `vite.config.js`. PvP and Zombie Multiplayer use the same room server. Deploy the current server version to enable both modes:

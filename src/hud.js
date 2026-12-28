@@ -737,7 +737,7 @@ export class HUD {
     this.set('district', district(p));
     this.set('street', streetName(p));
     const car = g.car;
-    const supply = mission && !car && g.combat.nearbySupply();
+    const supply = mission && !car && !g.duel?.seated && g.combat.nearbySupply(g.footPlayer.current);
     this.set('move-label', car ? 'Drive' : 'Move');
     this.set('interact-label', mission?.canBoard ? 'Board' : supply ? 'Open crate' : car ? 'Exit car' : 'Enter car');
     this.set('touch-attack', car ? 'Horn' : 'Fire');
@@ -804,11 +804,11 @@ export class HUD {
       this.set('interact-label', trainDoor.inside ? 'Exit train' : 'Board train');
       this.set('touch-interact', trainDoor.inside ? 'Exit' : 'Board');
     }
-    get('touch-interact').hidden = !canUseVehicle && !trainDoor;
+    get('touch-interact').hidden = !canUseVehicle && !trainDoor && !supply;
     get('touch-heist').hidden = !heist;
     get('touch-grenade').hidden = !canThrow;
     this.root.classList.toggle('grenades', canThrow);
-    get('interact-label').parentElement.hidden = !canUseVehicle && !trainDoor;
+    get('interact-label').parentElement.hidden = !canUseVehicle && !trainDoor && !supply;
     const ctx = get('context');
     const heistHint = heist?.hint;
     ctx.hidden = !nearby && !supply && !mission?.canBoard && !heistHint && !rail;
@@ -831,8 +831,8 @@ export class HUD {
     if (!ammoBox.hidden) {
       const { ammo: count, magazine: mag, reloading, reloadProgress, reserve } = g.weapon;
       this.set('ammo-count', reloading ? '··' : String(count).padStart(2, '0'));
-      this.set('ammo-spare', g.outbreak ? `+ ${reserve} reserve` : `/ ${mag}`);
-      get('ammo-spare').setAttribute('aria-label', g.outbreak ? 'Reserve ammunition' : 'Magazine capacity');
+      this.set('ammo-spare', mission ? `+ ${reserve} reserve` : `/ ${mag}`);
+      get('ammo-spare').setAttribute('aria-label', mission ? 'Reserve ammunition' : 'Magazine capacity');
       ammoBox.classList.toggle('low', !reloading && count <= 10);
       ammoBox.classList.toggle('reloading', reloading);
       this.set('ammo-hint', reloading ? 'RELOADING' : mission && reserve === 0 ? (count ? 'NO RESERVE' : 'F · OPEN SUPPLY CRATE') :

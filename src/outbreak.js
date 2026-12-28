@@ -158,7 +158,7 @@ export class Outbreak {
     this.perimeter.visible = this.round < 5;
     this.perimeter.position.set(this.objective.x, 0.24, this.objective.z);
     this.setBounds(this.bounds);
-    if (!this.party) this.game.combat.setSupplyPoints(this.supplyPoints());
+    this.game.combat.setSupplyPoints(this.supplyPoints());
     this.transmit(`${this.objective.message} Incoming: ${ZOMBIES[this.index].name}.`);
     for (let i = 0; i < HORDE_MULTIPLIER * (6 + this.round); i++) this.spawn();
   }
@@ -398,7 +398,7 @@ export class Outbreak {
     this.driven = 0;
     this.perimeter.visible = false;
     this.setBounds(null);
-    if (!this.party) this.game.combat.setSupplyPoints([]);
+    this.game.combat.setSupplyPoints([]);
     this.helicopter.root.visible = this.index === zones.length;
     this.transmit(this.index === zones.length ? 'All five districts are clear. Drive to Foundry Landing, get out and board the helicopter.' :
       `Sector secure. Grab a car and drive to ${this.objective.name}. We need you there on foot.`);
@@ -563,7 +563,7 @@ export class Outbreak {
   dispose() {
     this.clearHorde();
     this.setBounds(null);
-    if (!this.party) this.game.combat.setSupplyPoints([]);
+    this.game.combat.setSupplyPoints([]);
     this.game.sound.stopDispatch();
     this.game.movement.surfaces.moving.delete(this.helicopter.root);
     this.helicopter.dispose();

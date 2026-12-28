@@ -341,7 +341,7 @@ export function createCombat(scene, world, movement, options = {}) {
         group.quaternion.copy(body.rotation());
       }
       const { x, y, z } = group.position;
-      drawHealthBar(bar, camera, x, y + size * 0.85, z, showBars ? hp : 0, 5, 44);
+      drawHealthBar(bar, camera, x, y + size * 0.82, z, showBars ? hp : 0, 5);
     }
   }
 
@@ -561,12 +561,7 @@ export function createCombat(scene, world, movement, options = {}) {
       }
     },
     draw(camera, showBars) {
-      for (const { group, body, bar, size, hp } of limitedAmmo ? supplies : crates) {
-        group.position.copy(body.translation());
-        group.quaternion.copy(body.rotation());
-        const { x, y, z } = group.position;
-        drawHealthBar(bar, camera, x, y + size * 0.82, z, showBars ? hp : 0, 5);
-      }
+      drawCrates(camera, limitedAmmo ? supplies : crates, showBars);
       for (const { model, bar, hp } of drones) {
         const { x, y, z } = model.position;
         drawHealthBar(bar, camera, x, y + 1.17, z, showBars && dronesEnabled ? hp : 0, DRONE_HP);

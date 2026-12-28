@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createMovement, ROPE_HEIGHT, STEP } from './physics.js';
-import { FIRE_INTERVAL, MAGAZINE_SIZE, RELOAD_TIME, SHOT_RANGE } from './combat.js';
+import { canReload, reloadAmount, FIRE_INTERVAL, MAGAZINE_SIZE, PERSON_DAMAGE, RELOAD_TIME, SHOT_RANGE, STARTING_ROUNDS } from './combat.js';
 import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
 import { MATCH_SIZE, TEAM_SPAWNS, teamForSlot } from './teams.js';
 import { createHeist, validHeistState } from './heist.js';
@@ -18,12 +18,21 @@ function validPlayer(player) {
   if (!player || !validVector(player.position) || !validVector(player.velocity)) return false;
   if (!validNumber(player.health, 0, 100) || !validNumber(player.ammo, 0, MAGAZINE_SIZE) ||
     !validNumber(player.reload, 0, RELOAD_TIME) || !Number.isSafeInteger(player.spawn) ||
-    !Number.isSafeInteger(player.points) || !Number.isFinite(player.yaw)) return false;
+    !Number.isSafeInteger(player.points) || !Number.isFinite(player.yaw) ||
+    (player.reserve !== undefined && (!Number.isSafeInteger(player.reserve) || player.reserve < 0))) return false;
   const cable = player.rope ?? player.hook;
   if (!cable) return true;
   if (!validVector(cable.anchor?.position) || (cable.anchor.surfaceNormal && !validVector(cable.anchor.surfaceNormal))) return false;
   return player.rope ? Number.isFinite(cable.length) && Number.isFinite(cable.tension) :
     validVector(cable.origin) && validNumber(cable.progress, 0, 1);
+}
+
+function validSupplies(state) {
+  const rows = (list, length) => Array.isArray(list) && list.length <= 32 &&
+    list.every((row) => Array.isArray(row) && row.length === length && row.every(Number.isFinite));
+  return Number.isSafeInteger(state?.epoch) && rows(state.crates, 8) && rows(state.pickups, 6) &&
+    state.crates.every((row) => Number.isInteger(row[7]) && validNumber(row[7], 0, 5)) &&
+    state.pickups.every(([id, medical]) => Number.isSafeInteger(id) && (medical === 0 || medical === 1));
 }
 
 function cableState(motion) {
@@ -50,6 +59,7 @@ function restoreCable(cable) {
 export function createDuel({ role, slot, scene, world, city, movement, spawn, send, rules, game, onShot, onHurt, onNotice, onBlast }) {
   const host = role === 'host';
   const outbreakRoom = rules === 'outbreak' || rules === 'outbreak-debug';
+  const initialReserve = outbreakRoom ? STARTING_ROUNDS - MAGAZINE_SIZE : Infinity;
   const starts = TEAM_SPAWNS.map((_, index) => {
     if (outbreakRoom) return new THREE.Vector3(OUTBREAK_START.x, spawn.y, OUTBREAK_START.z + index * 1.2);
     return new THREE.Vector3(index < 2 ? -4 : 4, spawn.y, index % 2 === 0 ? -56 : 56);
@@ -99,12 +109,12 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     if (!host) {
       const current = starts[id].clone();
       return { id, motion: { current, velocity: new THREE.Vector3() }, target: current.clone(),
-        health: 100, points: 0, ammo: MAGAZINE_SIZE, reload: 0, grenadeCooldown: 0, yaw: TEAM_SPAWNS[id].yaw, spawn: -1 };
+        health: 100, points: 0, ammo: MAGAZINE_SIZE, reserve: initialReserve, reload: 0, grenadeCooldown: 0, yaw: TEAM_SPAWNS[id].yaw, spawn: -1 };
     }
     const motion = id === slot ? movement : createMovement(world, starts[id], movement.surfaces, movement.climbableWalls);
     motion.reset(starts[id]);
     const yaw = TEAM_SPAWNS[id].yaw;
-    return { id, motion, health: 100, points: 0, ammo: MAGAZINE_SIZE, reload: 0, cooldown: 0, yaw,
+    return { id, motion, health: 100, points: 0, ammo: MAGAZINE_SIZE, reserve: initialReserve, reload: 0, cooldown: 0, yaw,
       spawn: ++spawnVersion, life: spawnVersion, protection: 1.25, eye: 0.69, age: 0, firing: false, tap: false,
       interactTap: false, grenadeTap: false, grenadeCooldown: 0,
       input: { move: new THREE.Vector3(), view: new THREE.Vector3(Math.sin(yaw), 0, -Math.cos(yaw)),
@@ -268,15 +278,17 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
         zone = match.zone;
         infected = enemy;
       }
-      if (infected) infectedHit = campaign.hit(infected, { neck: 150, head: 55, body: 34, legs: 17 }[zone], zone, shooter.motion);
+      if (infected) infectedHit = campaign.hit(infected, zone === 'neck' ? 150 : PERSON_DAMAGE[zone], zone, shooter.motion);
     }
     const scenery = !victim && !infected && surface ? { from: origin.toArray(), point: surface.point.toArray(),
       effect: game.impacts.hit(surface) } : undefined;
     if (victim && (victim.id % 2 === shooter.id % 2 || victim.protection > 0)) victim = null;
     end.copy(origin).addScaledVector(direction, range);
+    const supplyHit = campaign && !infected && colliderDistance <= range + 0.15 &&
+      game.combat.shootSupply(impact?.collider, direction, end);
     origin.addScaledVector(right, 0.22).addScaledVector(direction, Math.min(0.55, range * 0.5)).y -= 0.17;
     const packet = { type: 'shot', shooter: shooter.id, victim: victim?.id ?? null,
-      start: origin.toArray(), end: end.toArray(), hit: Boolean(victim || infectedHit), scenery };
+      start: origin.toArray(), end: end.toArray(), hit: Boolean(victim || infectedHit || supplyHit), scenery };
     drawShot(packet);
     send(packet);
     if (victim) damage(victim, DAMAGE[zone]);
@@ -290,7 +302,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   function respawn(player, drop = false) {
     const { motion } = player;
     heist?.dropCash(player);
-    if (drop) {
+    if (drop && !campaign) {
       if (kitViews.size >= MEDKIT_LIMIT) removeKit(kitViews.keys().next().value);
       const kit = addKit(++nextKit);
       kit.mesh.position.copy(motion.current);
@@ -300,7 +312,8 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     const checkpoint = campaign?.checkpoint;
     const restart = checkpoint ? campaignSpawn(checkpoint, player.id) : starts[player.id];
     motion.reset(heist?.respawnNear(motion.current, restart) ?? restart);
-    Object.assign(player, { health: 100, ammo: MAGAZINE_SIZE, reload: 0, cooldown: FIRE_INTERVAL,
+    if (!campaign) player.ammo = MAGAZINE_SIZE;
+    Object.assign(player, { health: 100, reload: 0, cooldown: FIRE_INTERVAL,
       protection: 1.25, spawn: ++spawnVersion, life: spawnVersion, tap: false, interactTap: false, grenadeTap: false });
   }
 
@@ -374,14 +387,18 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   }
 
   function reload(player) {
-    if (player.ammo < MAGAZINE_SIZE && player.reload === 0) player.reload = RELOAD_TIME;
+    if (canReload(player.ammo, player.reserve) && player.reload === 0) player.reload = RELOAD_TIME;
   }
 
   function updateWeapon(player, firing) {
     player.cooldown -= STEP;
     if (player.reload > 0) {
       player.reload = Math.max(0, player.reload - STEP);
-      if (player.reload === 0) player.ammo = MAGAZINE_SIZE;
+      if (player.reload === 0) {
+        const rounds = reloadAmount(player.ammo, player.reserve);
+        player.ammo += rounds;
+        player.reserve -= rounds;
+      }
     }
     if (!firing || player.cooldown > 1e-6 || player.reload > 0) return false;
     if (player.ammo === 0) {
@@ -395,10 +412,25 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
 
   function snapshot(player) {
     if (!player) return null;
-    const { motion, health, points, spawn, yaw, ammo, reload } = player;
+    const { motion, health, points, spawn, yaw, ammo, reserve, reload } = player;
     return { position: motion.current.toArray(), velocity: motion.velocity.toArray(), grounded: motion.grounded,
       health, points, spawn, yaw, crouched: motion.crouched, ammo, reload,
-      grenadeCooldown: player.grenadeCooldown, ...cableState(motion) };
+      reserve: Number.isFinite(reserve) ? reserve : undefined, grenadeCooldown: player.grenadeCooldown, ...cableState(motion) };
+  }
+
+  function announcePickup(medical, amount) {
+    game.sound.fx('job');
+    onNotice(medical ? 'Medkit recovered' : 'Ammo recovered', medical ? `Restores up to ${amount} HP` : `+${amount} rounds`);
+  }
+
+  function collectSupply(player, medical, amount) {
+    if (medical) {
+      if (player.health >= 100) return false;
+      player.health = Math.min(100, player.health + amount);
+    } else player.reserve += amount;
+    if (player === local) announcePickup(medical, amount);
+    else send({ type: 'supply-pickup', slot: player.id, medical, amount });
+    return true;
   }
 
   function hostStep(input, eyeHeight, right, yaw, firing) {
@@ -450,9 +482,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
         player.grenadeTap = false;
       }
       grenades.update(STEP, coopBlast);
+      game.combat.updateSupplies(STEP, false, { players: seated ? [] : players, collect: collectSupply });
     }
     heist?.step();
-    updatePickups();
+    if (!campaign) updatePickups();
 
     networkTime += STEP;
     const interval = campaign ? 1 / 20 : 1 / 30;
@@ -460,7 +493,8 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       networkTime -= interval;
       send({ type: 'state', trainTime: game.skytrain.clock, players: players.map(snapshot), score: [...score],
         kits: [...kitViews].map(([id, { mesh }]) => [id, ...mesh.position.toArray()]), heist: heist?.snapshot(),
-        campaign: campaign ? { mission: campaign.snapshot(), debug: campaign.debug, seated, transport, grenades: grenades.snapshot() } : undefined });
+        campaign: campaign ? { mission: campaign.snapshot(), debug: campaign.debug, seated, transport,
+          grenades: grenades.snapshot(), supplies: game.combat.supplyState() } : undefined });
     }
   }
 
@@ -484,6 +518,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       if (packet.hookHeld !== true) motion.release();
     } else if (seated) return;
     else if (packet.action === 'train') game.skytrain.interact(motion, game.defenseBoundary);
+    else if (packet.action === 'supply' && campaign && !game.car && !campaign.flying) game.combat.openNearbySupply(motion.current);
     else if (packet.action === 'hook') {
       origin.copy(motion.current).y += player.eye;
       end.copy(motion.current).y += ROPE_HEIGHT;
@@ -518,6 +553,11 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       onHurt();
       return;
     }
+    if (packet?.type === 'supply-pickup' && packet.slot === slot && campaign &&
+      typeof packet.medical === 'boolean' && Number.isSafeInteger(packet.amount) && validNumber(packet.amount, 1, 100)) {
+      announcePickup(packet.medical, packet.amount);
+      return;
+    }
     if (packet?.type !== 'state' || !Array.isArray(packet.players) || packet.players.length !== MATCH_SIZE ||
       !packet.players[slot] || !packet.players.every((player) => player === null || validPlayer(player)) ||
       !Array.isArray(packet.score) || packet.score.length !== 2 || !packet.score.every(Number.isSafeInteger) ||
@@ -528,7 +568,8 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     if (packet.campaign !== undefined) {
       const state = packet.campaign;
       if (!validOutbreakState(state?.mission) || (state.transport !== null && !validVector(state.transport)) ||
-        !Array.isArray(state.grenades) || state.grenades.length > MATCH_SIZE || !state.grenades.every(validVector)) return;
+        !Array.isArray(state.grenades) || state.grenades.length > MATCH_SIZE || !state.grenades.every(validVector) ||
+        !validSupplies(state.supplies)) return;
     }
 
     if (Number.isFinite(packet.trainTime)) game.skytrain.sync(packet.trainTime);
@@ -548,6 +589,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       motion.hook = restoreCable(state.hook);
       const { health, points, ammo, reload, yaw, spawn } = state;
       Object.assign(player, { health, points, ammo, reload, yaw, spawn });
+      if (state.reserve !== undefined) player.reserve = state.reserve;
       player.grenadeCooldown = validNumber(state.grenadeCooldown, 0, 6) ? state.grenadeCooldown : 0;
     });
     if (packet.heist) {
@@ -560,6 +602,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       transport = packet.campaign.transport;
       campaign.receive(packet.campaign.mission);
       grenades.receive(packet.campaign.grenades);
+      game.combat.syncSupplies(packet.campaign.supplies);
     }
     [score[0], score[1]] = packet.score;
     const incomingKits = new Set();
@@ -632,6 +675,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     grenade() { if (heist || campaign) local.grenadeTap = true; },
     drawBars(camera) {
       campaign?.drawBars(camera);
+      if (campaign) game.combat.drawSupplies(camera, !seated);
       for (const [id, { model, bar }] of views) {
         if (seated) { bar.visible = false; continue; }
         const { x, y, z } = model.position;
@@ -655,6 +699,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       }));
     },
     get ammo() { return local.ammo; },
+    get reserve() { return local.reserve; },
     get magazine() { return MAGAZINE_SIZE; },
     get reloading() { return local.reload > 0; },
     get reloadProgress() { return 1 - local.reload / RELOAD_TIME; },

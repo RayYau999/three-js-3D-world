@@ -688,7 +688,7 @@ export class Game {
       this.mission.board();
       return;
     }
-    if (!this.car && this.outbreak && this.combat.openNearbySupply()) return;
+    if (!this.car && this.mission && this.combat.openNearbySupply()) return;
     if (this.car) {
       const c = this.car;
       if (Math.abs(c.speed) > 4.3) {
@@ -1698,8 +1698,9 @@ export class Game {
       return;
     }
     if (this.duel) {
-      if (this.duel.campaign && code === 'KeyF' && this.duel.host) {
-        this.interact();
+      if (this.duel.campaign && code === 'KeyF') {
+        if (this.duel.host) this.interact();
+        else if (!this.duel.seated) this.peerAction('supply');
         return;
       }
       if (this.duel.seated) return;
