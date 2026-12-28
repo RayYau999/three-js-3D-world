@@ -32,8 +32,30 @@ export class Sound {
   toggle() {
     this.unlock();
     this.muted = !this.muted;
+    if (this.muted) this.stopDispatch();
     if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.46, this.ctx.currentTime, 0.045);
     return this.muted;
+  }
+  stopDispatch() {
+    if (this.transmission) window.speechSynthesis?.cancel();
+    this.transmission = null;
+  }
+  dispatch(text) {
+    this.stopDispatch();
+    if (this.muted) return;
+    this.tone(830, 0.08, 0.12, 'square');
+    this.tone(1120, 0.09, 0.09, 'triangle', 0.08);
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    const speech = new SpeechSynthesisUtterance(text);
+    speech.lang = 'en-US';
+    speech.rate = 1.04;
+    speech.pitch = 0.82;
+    speech.volume = 0.68;
+    this.transmission = speech;
+    speech.onend = speech.onerror = () => {
+      if (this.transmission === speech) this.transmission = null;
+    };
+    window.speechSynthesis.speak(speech);
   }
   tone(hz, duration, volume, type = 'sine', delay = 0, endHz = hz) {
     if (!this.ctx || this.muted) return;
@@ -60,6 +82,18 @@ export class Sound {
       this.tone(349, 0.4, 0.12, 'sawtooth');
     }
     if (name === 'impact') this.tone(102, 0.17, 0.27, 'triangle', 0, 37);
+    if (name === 'train') {
+      this.tone(784, 0.38, 0.12, 'sine');
+      this.tone(1047, 0.46, 0.12, 'sine', 0.17);
+    }
+    if (name === 'grapple-fire') {
+      this.tone(970, 0.13, 0.16, 'triangle', 0, 240);
+      this.tone(215, 0.07, 0.12, 'sawtooth', 0, 65);
+    }
+    if (name === 'grapple-catch') {
+      this.tone(138, 0.13, 0.21, 'triangle', 0, 49);
+      this.tone(1530, 0.06, 0.10, 'square', 0, 410);
+    }
     if (name === 'explosion') {
       this.tone(92, 0.57, 0.48, 'triangle', 0, 26);
       this.tone(174, 0.24, 0.28, 'sawtooth', 0, 38);

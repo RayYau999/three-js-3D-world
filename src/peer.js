@@ -23,6 +23,7 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
   const copyButton = element('copy');
   const input = element('input');
   const teamSelect = element('team');
+  const rulesSelect = element('rules');
   const status = element('status');
   const peers = new Map();
   let socket = null;
@@ -32,6 +33,7 @@ export function createPeerLobby(root, { onReady, onPeerJoin, onPeerLeave, onClos
 
   function show(message) {
     hostButton.disabled = joinButton.disabled = teamSelect.disabled = Boolean(socket);
+    rulesSelect.disabled = Boolean(socket);
     input.readOnly = Boolean(socket);
     leaveButton.disabled = !socket;
     copyButton.disabled = !room;

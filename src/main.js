@@ -22,11 +22,11 @@ function controls(game, hud) {
     'ArrowRight',
     'ShiftLeft',
     'ShiftRight',
-    'ControlLeft',
     'Space',
     'KeyF',
     'KeyC',
     'KeyE',
+    'KeyG',
     'KeyH',
     'KeyJ',
     'KeyQ',
@@ -40,7 +40,7 @@ function controls(game, hud) {
   let wasLocked = false;
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape' && e.target instanceof Element && e.target.closest('input, select, textarea')) return;
-    if (e.altKey || e.metaKey || (e.ctrlKey && e.code !== 'ControlLeft' && !game.keys.has('ControlLeft'))) return;
+    if (e.altKey || e.metaKey || e.ctrlKey) return;
     if (['Escape', 'KeyP', 'KeyM', 'Slash', 'F1'].includes(e.code)) {
       e.preventDefault();
       if (e.repeat) return;
@@ -257,7 +257,7 @@ async function start() {
     hud.update(dt);
     positionSun(game.pos);
     renderer.render(scene, camera);
-    if (game.car === null && !game.paused) {
+    if (game.car === null && !game.paused && !game.mission?.flying && !game.duel?.seated) {
       renderer.autoClear = false;
       renderer.clearDepth();
       renderer.render(game.rifle.scene, game.rifle.camera);

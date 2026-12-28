@@ -1,14 +1,21 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
+import { outbreakHit } from './outbreak.js';
+import { STEP as BLOCK_SIZE, STREETS } from './city.js';
 const GROUND_LEVEL = 0.14;
 
 export const FIRE_INTERVAL = 1 / 12;
 export const SHOT_RANGE = 135;
 const BOLT_SPEED = 24;
 const BOLT_DAMAGE = 18;
+const DRONE_HP = 12;
 export const MAGAZINE_SIZE = 50;
 export const RELOAD_TIME = 1.45;
+const SUPPLY_RESPAWN = 35;
+const STARTING_ROUNDS = 300;
+const AMMO_PACK = 100;
+const MEDKIT_HP = 35;
 const PERSON_DAMAGE = { head: 55, body: 34, legs: 17 };
 
 function box(parent, material, size, position = [0, 0, 0]) {
@@ -76,6 +83,8 @@ export function createCombat(scene, world, movement, options = {}) {
   const onVehicleHit = options.onVehicleHit || (() => {});
   const drones = [];
   const crates = [];
+  const supplies = [];
+  const pickups = [];
   const bolts = [];
   const tracers = [];
   const muzzle = new THREE.Vector3();
@@ -94,6 +103,17 @@ export function createCombat(scene, world, movement, options = {}) {
   const shotMaterial = new THREE.LineBasicMaterial({ color: 0xffdb9b, toneMapped: false });
   const boltGeometry = new THREE.SphereGeometry(0.16, 8, 6);
   const crateMaterial = new THREE.MeshStandardMaterial({ color: 0xb4763f, roughness: 0.72 });
+  const shellGeometry = new THREE.IcosahedronGeometry(0.66, 1);
+  const ringGeometry = new THREE.TorusGeometry(0.74, 0.065, 6, 24);
+  const sensorGeometry = new THREE.SphereGeometry(0.23, 12, 8);
+  const pickupCase = new THREE.BoxGeometry(0.72, 0.32, 0.54);
+  const pickupStripe = new THREE.BoxGeometry(0.3, 0.025, 0.08);
+  const pickupTrim = new THREE.MeshBasicMaterial({ color: 0xfff3db });
+  const ammoCase = new THREE.MeshStandardMaterial({ color: 0x87964e, emissive: 0x413d0d });
+  const medCase = new THREE.MeshStandardMaterial({ color: 0xb62242, emissive: 0x4c0a1a });
+  let limitedAmmo = false;
+  let reserve = Infinity;
+  let dronesEnabled = true;
   let time = 0;
   let cooldown = 0;
   let ammo = MAGAZINE_SIZE;
@@ -107,20 +127,21 @@ export function createCombat(scene, world, movement, options = {}) {
 
   function addDrone(x, y, z, range = 18) {
     const model = new THREE.Group();
-    const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(0.66, 1), armor);
+    const shell = new THREE.Mesh(shellGeometry, armor);
     shell.castShadow = true;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.74, 0.065, 6, 24), metal);
+    const ring = new THREE.Mesh(ringGeometry, metal);
     ring.rotation.x = Math.PI / 2;
-    const sensor = new THREE.Mesh(new THREE.SphereGeometry(0.23, 12, 8), eye);
+    const sensor = new THREE.Mesh(sensorGeometry, eye);
     sensor.position.z = 0.54;
     model.add(shell, ring, sensor);
     model.position.set(x, y, z);
     const bar = createHealthBar(true);
     scene.add(model, bar);
-    drones.push({ model, bar, origin: model.position.clone(), hp: 6, fireIn: 0.5, range });
+    movement.surfaces.moving.add(model);
+    drones.push({ model, bar, origin: model.position.clone(), hp: DRONE_HP, fireIn: 0.5, range });
   }
 
-  function addCrate(x, y, z, size) {
+  function addCrate(x, y, z, size, supply = false) {
     const group = new THREE.Group();
     const shell = box(group, crateMaterial, [size, size, size]);
     shell.castShadow = shell.receiveShadow = true;
@@ -129,21 +150,22 @@ export function createCombat(scene, world, movement, options = {}) {
     group.position.set(x, y, z);
     const bar = createHealthBar();
     scene.add(group, bar);
+    movement.surfaces.moving.add(group);
     const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setCcdEnabled(true));
     world.createCollider(RAPIER.ColliderDesc.cuboid(size / 2, size / 2, size / 2).setFriction(0.65).setMass(size * 2), body);
-    crates.push({ group, body, bar, size, hp: 5, respawn: 0, origin: group.position.clone() });
+    (supply ? supplies : crates).push({ group, body, bar, size, hp: 5, respawn: 0, origin: group.position.clone(), supply });
   }
 
-  // Drones patrol the avenue north of the spawn (a short walk from the garage).
-  addDrone(0, 5.0, 6, 18);
-  addDrone(6, 4.4, -16, 18);
-  addDrone(-6, 4.6, -34, 18);
-  addDrone(5, 4.6, -56, 18);
-  addDrone(0, 5.2, -78, 18);
-  addDrone(-5, 4.4, 96, 18);
-  for (const [x, z] of [[-5, 65], [6, 124], [-6, -105], [5, -131], [-144, 48], [-96, 4],
-    [72, 39], [101, -72], [144, -104], [144, 113], [23, 144], [-72, 160]]) {
-    addDrone(x, 4.8, z, 22);
+  // One patrol per road segment in each direction, including the four outer roads.
+  for (let i = 0; i < STREETS.length; i++) {
+    for (let j = 0; j < STREETS.length - 1; j++) {
+      const side = (i + j) % 2 ? -1 : 1;
+      const mid = STREETS[j] + BLOCK_SIZE / 2;
+      // Give players a safe start near the garage.
+      const garage = STREETS[i] === 0 && STREETS[j] === 0;
+      addDrone(STREETS[i] + side * 4, 4.8, garage ? 19 : mid, 20);
+      addDrone(mid, 5.5, STREETS[i] - side * 4, 20);
+    }
   }
   // Dynamic crates scattered along the avenue.
   addCrate(4.5, GROUND_LEVEL + 0.78, 32, 1.45);
@@ -157,12 +179,15 @@ export function createCombat(scene, world, movement, options = {}) {
 
   function fire(origin, direction, right) {
     // Cars have separate shot hitboxes, so their movement colliders cannot mask weapon damage.
-    const hit = movement.shotHit(origin, direction, SHOT_RANGE, (collider) => !collider.parent()?.isKinematic());
+    const hit = movement.shotHit(origin, direction, SHOT_RANGE, (collider) => {
+      const body = collider.parent();
+      return !body?.isKinematic() || Boolean(body.userData?.trainCar);
+    });
     let distance = hit?.timeOfImpact ?? SHOT_RANGE;
     let target = null;
     ray.set(origin, direction);
     for (const drone of drones) {
-      if (drone.hp === 0) continue;
+      if (!dronesEnabled || drone.hp === 0) continue;
       sphere.radius = 0.81;
       sphere.center.copy(drone.model.position);
       if (!ray.intersectSphere(sphere, intersection)) continue;
@@ -176,7 +201,9 @@ export function createCombat(scene, world, movement, options = {}) {
     for (const candidate of getPeople()) {
       if (!candidate || candidate.hp <= 0) continue;
       const baseY = candidate.model?.root?.position?.y ?? 0;
-      const personHit = characterHit(ray, candidate.x, baseY, candidate.z, 1.8, distance);
+      const scale = candidate.model.root.scale.y;
+      const personHit = candidate.giant ? outbreakHit(ray, candidate, distance) :
+        characterHit(ray, candidate.x, baseY, candidate.z, 1.8 * scale, distance, scale);
       if (!personHit) continue;
       person = candidate;
       zone = personHit.zone;
@@ -189,21 +216,16 @@ export function createCombat(scene, world, movement, options = {}) {
       onVehicleHit(vehicleHit.vehicle);
       hitFlash = 0.18;
     } else if (person) {
-      onPersonHit(person, PERSON_DAMAGE[zone], direction, zone);
-      hitFlash = 0.18;
+      if (onPersonHit(person, zone === 'neck' ? 150 : PERSON_DAMAGE[zone], direction, zone) !== false) hitFlash = 0.18;
     } else if (target) {
-      target.hp--;
-      target.model.visible = target.hp > 0;
+      damageDrone(target, 1);
       hitFlash = 0.18;
     } else if (hit) {
       const body = hit.collider.parent();
       if (body?.isDynamic()) {
-        const crate = crates.find((entry) => entry.body.handle === body.handle);
-        if (crate && --crate.hp === 0) {
-          crate.respawn = 8;
-          body.setEnabled(false);
-          crate.group.visible = false;
-        } else {
+        const crate = (limitedAmmo ? supplies : crates).find((entry) => entry.body.handle === body.handle);
+        if (crate) damageCrate(crate);
+        if (!crate || crate.hp > 0) {
           body.applyImpulseAtPoint(delta.copy(direction).multiplyScalar(4.8), impact, true);
         }
         hitFlash = 0.12;
@@ -217,6 +239,61 @@ export function createCombat(scene, world, movement, options = {}) {
     kick = Math.min(0.12, kick + 0.07);
     muzzleFlash = 0.036;
     onShot();
+  }
+
+  function damageDrone(drone, amount) {
+    drone.hp = Math.max(0, drone.hp - amount);
+    drone.model.visible = dronesEnabled && drone.hp > 0;
+  }
+
+  function damageCrate(crate) {
+    if (--crate.hp > 0) return;
+    const position = crate.body.translation();
+    crate.respawn = crate.supply ? SUPPLY_RESPAWN : 8;
+    crate.body.setEnabled(false);
+    crate.group.visible = false;
+    if (!crate.supply) return;
+    const medical = (options.random ?? Math.random)() < 0.2;
+    const mesh = new THREE.Mesh(pickupCase, medical ? medCase : ammoCase);
+    const stripe = new THREE.Mesh(pickupStripe, pickupTrim);
+    stripe.position.set(0, 0.17, medical ? 0 : -0.09);
+    const second = stripe.clone();
+    if (medical) second.rotation.y = Math.PI / 2;
+    else second.position.z = 0.09;
+    mesh.add(stripe, second);
+    mesh.position.copy(position);
+    const floor = movement.shotHit(position, new THREE.Vector3(0, -1, 0), 150);
+    const base = floor ? position.y - floor.timeOfImpact + 0.25 : GROUND_LEVEL + 0.25;
+    scene.add(mesh);
+    pickups.push({ mesh, medical, base, angle: 0, life: SUPPLY_RESPAWN });
+  }
+
+  function updateSupplies(dt, onFoot) {
+    for (const crate of limitedAmmo ? supplies : crates) {
+      if (crate.hp === 0 && (crate.respawn -= dt) <= 0) resetCrate(crate);
+    }
+    for (let i = pickups.length - 1; i >= 0; i--) {
+      const pickup = pickups[i];
+      const { mesh, medical, base } = pickup;
+      pickup.life -= dt;
+      pickup.angle += dt * 2.8;
+      mesh.rotation.y += dt * 1.65;
+      mesh.position.y += (base + Math.sin(pickup.angle) * 0.09 - mesh.position.y) * Math.min(1, dt * 12);
+      const close = onFoot && mesh.position.distanceToSquared(movement.current) < 1.85 ** 2;
+      const collected = close && (!medical || options.healPlayer(MEDKIT_HP));
+      if (collected) {
+        if (!medical) reserve += AMMO_PACK;
+        options.onPickup(medical, medical ? MEDKIT_HP : AMMO_PACK);
+      }
+      if (collected || pickup.life <= 0) {
+        scene.remove(mesh);
+        pickups.splice(i, 1);
+      }
+    }
+  }
+
+  function nearbySupply() {
+    return supplies.find((crate) => crate.hp > 0 && crate.group.position.distanceToSquared(movement.current) < 2.35 ** 2);
   }
 
   function updateDrones(dt) {
@@ -282,14 +359,13 @@ export function createCombat(scene, world, movement, options = {}) {
       if (reloadTimer <= 0) {
         reloading = false;
         reloadTimer = 0;
-        ammo = MAGAZINE_SIZE;
+        const loaded = Math.min(MAGAZINE_SIZE - ammo, reserve);
+        ammo += loaded;
+        reserve -= loaded;
       }
     }
 
-    updateDrones(dt);
-    for (const crate of crates) {
-      if (crate.hp === 0 && (crate.respawn -= dt) <= 0) resetCrate(crate);
-    }
+    if (dronesEnabled) updateDrones(dt);
     if (firing && cooldown <= 1e-6 && !reloading) {
       if (ammo > 0) {
         fire(origin, direction, right);
@@ -298,6 +374,7 @@ export function createCombat(scene, world, movement, options = {}) {
       } else {
         onEmpty();
         reload();
+        cooldown = 0.22;
       }
     }
     updateBolts(dt);
@@ -312,7 +389,7 @@ export function createCombat(scene, world, movement, options = {}) {
   }
 
   function reload() {
-    if (reloading || ammo === MAGAZINE_SIZE) return;
+    if (reloading || ammo === MAGAZINE_SIZE || reserve === 0) return;
     reloading = true;
     reloadTimer = RELOAD_TIME;
     onReload();
@@ -334,6 +411,7 @@ export function createCombat(scene, world, movement, options = {}) {
     health = 100;
     cooldown = kick = muzzleFlash = hitFlash = hurtFlash = 0;
     ammo = MAGAZINE_SIZE;
+    reserve = limitedAmmo ? STARTING_ROUNDS - MAGAZINE_SIZE : Infinity;
     reloading = false;
     reloadTimer = 0;
     for (const { mesh } of bolts) mesh.removeFromParent();
@@ -347,8 +425,8 @@ export function createCombat(scene, world, movement, options = {}) {
     if (restart) {
       time = 0;
       for (const drone of drones) {
-        drone.hp = 6;
-        drone.model.visible = true;
+        drone.hp = DRONE_HP;
+        drone.model.visible = dronesEnabled;
         drone.model.position.copy(drone.origin);
       }
       for (const crate of crates) resetCrate(crate);
@@ -356,24 +434,54 @@ export function createCombat(scene, world, movement, options = {}) {
   }
 
   return {
-    step, reset, reload,
+    step, reset, reload, updateSupplies,
+    damageDrones(amount, inBlast) {
+      if (!dronesEnabled) return;
+      for (const drone of drones) {
+        if (drone.hp > 0 && inBlast(drone.model.position)) damageDrone(drone, amount);
+      }
+    },
+    nearbySupply,
+    openNearbySupply() {
+      const crate = nearbySupply();
+      if (!crate) return false;
+      crate.hp = 1;
+      damageCrate(crate);
+      return true;
+    },
+    setSupplyPoints(points) {
+      for (const { group, body, bar } of supplies) {
+        movement.surfaces.moving.delete(group);
+        world.removeRigidBody(body);
+        scene.remove(group, bar);
+        group.traverse((object) => object.geometry?.dispose());
+      }
+      supplies.length = 0;
+      for (const { mesh } of pickups) scene.remove(mesh);
+      pickups.length = 0;
+      for (const { x, y = GROUND_LEVEL, z } of points) addCrate(x, y + 0.73, z, 1.32, true);
+    },
     get ammo() { return ammo; },
+    get reserve() { return reserve; },
     get magazine() { return MAGAZINE_SIZE; },
     get reloading() { return reloading; },
     get reloadProgress() { return reloading ? 1 - Math.max(0, reloadTimer) / RELOAD_TIME : 0; },
-    setActive(active) {
+    setActive(active, enableDrones = active, survival = false) {
+      limitedAmmo = survival;
+      if (!limitedAmmo) reserve = Infinity;
+      dronesEnabled = active && enableDrones;
       for (const { model, bar, hp } of drones) {
-        model.visible = active && hp > 0;
+        model.visible = dronesEnabled && hp > 0;
         bar.visible = false;
       }
       for (const { group, body, bar, hp } of crates) {
-        group.visible = active && hp > 0;
+        group.visible = active && !survival && hp > 0;
         body.setEnabled(group.visible);
         bar.visible = false;
       }
     },
     draw(camera, showBars) {
-      for (const { group, body, bar, size, hp } of crates) {
+      for (const { group, body, bar, size, hp } of limitedAmmo ? supplies : crates) {
         group.position.copy(body.translation());
         group.quaternion.copy(body.rotation());
         const { x, y, z } = group.position;
@@ -381,11 +489,11 @@ export function createCombat(scene, world, movement, options = {}) {
       }
       for (const { model, bar, hp } of drones) {
         const { x, y, z } = model.position;
-        drawHealthBar(bar, camera, x, y + 1.17, z, showBars ? hp : 0, 6);
+        drawHealthBar(bar, camera, x, y + 1.17, z, showBars && dronesEnabled ? hp : 0, DRONE_HP);
       }
     },
     get health() { return health; },
-    get standingDrones() { return drones.filter(({ hp }) => hp > 0).length; },
+    get standingDrones() { return dronesEnabled ? drones.filter(({ hp }) => hp > 0).length : 0; },
     get kick() { return kick; },
     get muzzleFlash() { return muzzleFlash > 0; },
     get hitFlash() { return hitFlash > 0; },

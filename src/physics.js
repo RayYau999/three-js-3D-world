@@ -12,6 +12,9 @@ const CAPSULE_RADIUS = 0.43;
 const CAPSULE_HALF_STEM = 0.6;
 const CROUCH_HALF_STEM = 0.25;
 const SLIDE_DURATION = 3;
+const WALL_CLIMB_HEIGHT = 3 * 3.04;
+const WALL_CLIMB_SPEED = 5.5;
+const WALL_CLIMB_PUSH = 3.5;
 const ENDPOINT_REACH = CAPSULE_RADIUS + 0.12;
 const LOOK_AWAY_LIMIT = Math.cos(THREE.MathUtils.degToRad(125));
 const LOOK_AWAY_GRACE = 0.22;
@@ -24,7 +27,7 @@ const DOWN = { x: 0, y: -1, z: 0 };
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 };
 const STATIC = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
 
-export function createMovement(world, spawn) {
+export function createMovement(world, spawn, surfaces, climbableWalls) {
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
     .setTranslation(spawn.x, spawn.y, spawn.z).lockRotations().setCcdEnabled(true).setCanSleep(false));
   const capsule = world.createCollider(RAPIER.ColliderDesc.capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS).setFriction(0).setMass(1), body);
@@ -38,11 +41,15 @@ export function createMovement(world, spawn) {
   const normal = new THREE.Vector3();
   const planar = new THREE.Vector3();
   const groundVelocity = new THREE.Vector3();
+  const lastCarry = new THREE.Vector3();
+  let trainSupport = null;
+  let lastTrain = null;
   const change = new THREE.Vector3();
   const foot = new THREE.Vector3();
   const footProbe = new RAPIER.Ball(0.36);
   const standingProbe = new RAPIER.Capsule(CAPSULE_HALF_STEM, CAPSULE_RADIUS - 0.035);
   const stanceCenter = new THREE.Vector3();
+  const wallNormal = new THREE.Vector3();
   let crouched = false;
   let slideLeft = 0;
   let slideDecel = 0;
@@ -53,6 +60,11 @@ export function createMovement(world, spawn) {
   let grappleJumpFlash = 0;
   let rope = null;
   let hook = null;
+  let bounds = null;
+  let climbLimit = null;
+  let climbWall = null;
+  let releasedGrapple = false;
+  let climbedSinceLanding = false;
 
   function lineClear(from, to) {
     direction.subVectors(to, from);
@@ -63,19 +75,13 @@ export function createMovement(world, spawn) {
   }
 
   function surfaceTarget(origin, aim, from) {
-    const ray = new RAPIER.Ray(origin, aim);
-    const hit = world.castRayAndGetNormal(ray, MAX_RANGE + origin.distanceTo(from), true, RAPIER.QueryFilterFlags.ONLY_FIXED);
-    if (!hit || hit.timeOfImpact <= 0) return null;
-
-    const surfaceNormal = new THREE.Vector3().copy(hit.normal);
-    const position = new THREE.Vector3().copy(ray.pointAt(hit.timeOfImpact));
+    const anchor = surfaces.pick(origin, aim, MAX_RANGE + origin.distanceTo(from));
+    if (!anchor) return null;
+    const { position, surfaceNormal } = anchor;
     if (direction.subVectors(from, position).dot(surfaceNormal) <= 0) return null;
-
-    // Keep the endpoint just outside the face so the cable does not hit its own anchor.
-    position.addScaledVector(surfaceNormal, 0.035);
     const distance = position.distanceTo(from);
-    if (distance < MIN_ATTACH_RANGE || distance > MAX_RANGE || !lineClear(from, position)) return null;
-    return { position, surfaceNormal };
+    if (distance < MIN_ATTACH_RANGE || distance > MAX_RANGE || !surfaces.clear(from, position)) return null;
+    return anchor;
   }
 
   function groundNormal() {
@@ -83,7 +89,9 @@ export function createMovement(world, spawn) {
     const hit = world.castShape(foot, IDENTITY, DOWN, footProbe, 0, 0.23, false, STATIC);
     if (!hit || hit.normal1.y <= 0.64) return null;
     const support = hit.collider.parent();
-    if (support?.isKinematic()) groundVelocity.copy(support.velocityAtPoint(foot));
+    trainSupport = support?.userData?.trainCar;
+    if (trainSupport) trainSupport.carry(current, groundVelocity);
+    else if (support?.isKinematic()) groundVelocity.copy(support.velocityAtPoint(foot));
     return normal.copy(hit.normal1);
   }
 
@@ -91,7 +99,7 @@ export function createMovement(world, spawn) {
     if (!anchor || rope || hook) return;
     ropeOrigin.copy(current).y += ROPE_HEIGHT;
     const distance = anchor.position.distanceTo(ropeOrigin);
-    if (distance > MAX_RANGE || distance < MIN_ATTACH_RANGE || !lineClear(ropeOrigin, anchor.position)) return;
+    if (distance > MAX_RANGE || distance < MIN_ATTACH_RANGE || !surfaces.clear(ropeOrigin, anchor.position)) return;
     const floorTarget = anchor.surfaceNormal?.y > 0.64 && anchor.position.y < current.y;
     const groundedAtFire = jumpCooldown === 0 && body.linvel().y < 4.5 && groundNormal();
     const speed = groundedAtFire ? HOOK_SPEED : AIR_HOOK_SPEED;
@@ -107,7 +115,7 @@ export function createMovement(world, spawn) {
     hook = null;
     ropeOrigin.copy(current).y += ROPE_HEIGHT;
     const distance = radial.subVectors(anchor.position, ropeOrigin).length();
-    if (distance > MAX_RANGE || !lineClear(ropeOrigin, anchor.position)) return;
+    if (distance > MAX_RANGE || !surfaces.clear(ropeOrigin, anchor.position)) return;
     radial.normalize();
     // Add a small tug without replacing running or airborne momentum.
     velocity.addScaledVector(radial, THREE.MathUtils.clamp(8 - velocity.dot(radial), 0, 6));
@@ -121,6 +129,7 @@ export function createMovement(world, spawn) {
   }
 
   function release() {
+    if (rope) releasedGrapple = true;
     hook = null;
     rope = null;
   }
@@ -136,6 +145,9 @@ export function createMovement(world, spawn) {
     previous.copy(position);
     velocity.set(0, 0, 0);
     ground = null;
+    lastTrain = trainSupport = null;
+    climbLimit = climbWall = null;
+    releasedGrapple = climbedSinceLanding = false;
     coyote = jumpBuffer = jumpCooldown = grappleJumpFlash = 0;
   }
 
@@ -180,7 +192,7 @@ export function createMovement(world, spawn) {
   function pullRope(input) {
     ropeOrigin.copy(current).y += ROPE_HEIGHT;
     const anchor = rope.anchor.position;
-    rope.blockedFor = lineClear(ropeOrigin, anchor) ? 0 : rope.blockedFor + STEP;
+    rope.blockedFor = surfaces.clear(ropeOrigin, anchor) ? 0 : rope.blockedFor + STEP;
     const distance = radial.subVectors(ropeOrigin, anchor).length();
     rope.tension = 0;
     if (distance < 0.001) return;
@@ -266,6 +278,40 @@ export function createMovement(world, spawn) {
     if (!ground) velocity.multiplyScalar(1 - 0.08 * STEP);
   }
 
+  function wallClimb(input) {
+    const grappleClimb = releasedGrapple && !climbedSinceLanding && jumpBuffer > 0;
+    if (climbLimit === null && !grappleClimb) return false;
+    const remaining = climbLimit === null ? WALL_CLIMB_HEIGHT : climbLimit - current.y;
+    const pushing = climbWall === null ? input.move.lengthSq() > 0 : input.move.dot(wallNormal) < -0.35;
+    if (!ground && !crouched && !hook && !rope && pushing && remaining > 0.001) {
+      // Check near the soles so the player keeps climbing until their feet clear a ledge.
+      foot.copy(current).y -= CAPSULE_HALF_STEM + CAPSULE_RADIUS - 0.025;
+      if (climbWall === null) direction.copy(input.move).normalize();
+      else direction.copy(wallNormal).negate();
+      const hit = world.castRayAndGetNormal(new RAPIER.Ray(foot, direction), CAPSULE_RADIUS + 0.22, true, STATIC);
+      if (hit && climbableWalls.has(hit.collider.handle) && Math.abs(hit.normal.y) < 0.1 &&
+        input.move.dot(hit.normal) < -0.35 && (climbWall === null || climbWall === hit.collider.handle)) {
+        if (climbWall === null) {
+          // An airborne climb after a grapple measures its rise from the wall grab.
+          climbLimit ??= current.y + WALL_CLIMB_HEIGHT;
+          climbedSinceLanding = true;
+          jumpBuffer = 0;
+        }
+        climbWall = hit.collider.handle;
+        wallNormal.copy(hit.normal);
+        velocity.copy(wallNormal).multiplyScalar(-WALL_CLIMB_PUSH);
+        velocity.y = Math.min(WALL_CLIMB_SPEED, remaining / STEP);
+        return true;
+      }
+      if (climbWall === null) return false;
+      // Carry the player onto a low ledge once their feet clear the face.
+      if (!hit) velocity.copy(wallNormal).multiplyScalar(-WALL_CLIMB_PUSH);
+    }
+    if (climbWall !== null) velocity.y = Math.min(0, velocity.y);
+    climbLimit = climbWall = null;
+    return false;
+  }
+
   function prepareStep(input) {
     previous.copy(current);
     velocity.copy(body.linvel());
@@ -275,10 +321,17 @@ export function createMovement(world, spawn) {
     const wasGrounded = Boolean(ground);
     const wasCrouched = crouched;
     groundVelocity.set(0, 0, 0);
+    trainSupport = null;
     ground = jumpCooldown === 0 && velocity.y < 4.5 ? groundNormal() : null;
+    // Keep the player's own movement relative to the train as it accelerates and turns.
+    if (trainSupport && trainSupport === lastTrain) velocity.sub(lastCarry).add(groundVelocity);
+    lastTrain = trainSupport;
+    lastCarry.copy(groundVelocity);
+    if (ground) releasedGrapple = climbedSinceLanding = false;
     coyote = ground ? 0.10 : Math.max(0, coyote - STEP);
     updateStance(input.slide);
 
+    if ((rope ?? hook)?.anchor.refresh?.() === false) release();
     updateHook();
     if (input.slide && ground && slideLeft === 0 && (!wasGrounded || !wasCrouched)) {
       const speed = planar.copy(velocity).sub(groundVelocity).projectOnPlane(ground).length();
@@ -292,23 +345,39 @@ export function createMovement(world, spawn) {
     const waitingForCatch = hook?.floorTarget && (1 - hook.progress) * hook.flightTime <= jumpBuffer;
     if (jumpBuffer > 0 && coyote > 0 && !waitingForCatch) {
       if (grappleJumpReady()) launchGrappleJump();
-      else velocity.y = Math.max(velocity.y, 9.2);
+      else {
+        velocity.y = Math.max(velocity.y, 9.2);
+        if (!crouched && !hook && !rope) climbLimit = current.y + WALL_CLIMB_HEIGHT;
+      }
       jumpBuffer = coyote = 0;
       jumpCooldown = 0.16;
       ground = null;
     }
+    const climbing = wallClimb(input);
     if (rope) {
       rope.jumpWindow = Math.max(0, rope.jumpWindow - STEP);
       pullRope(input);
     }
     body.setLinvel(velocity, true);
-    const gravityScale = !ground && (hook || rope) ? AIR_GRAPPLE_GRAVITY_SCALE : 1;
+    const gravityScale = climbing ? 0 : !ground && (hook || rope) ? AIR_GRAPPLE_GRAVITY_SCALE : 1;
     if (body.gravityScale() !== gravityScale) body.setGravityScale(gravityScale, true);
   }
 
   function finishStep() {
     current.copy(body.translation());
     velocity.copy(body.linvel());
+    if (climbWall !== null && velocity.y <= 0) climbLimit = climbWall = null;
+    if (bounds) {
+      const x = THREE.MathUtils.clamp(current.x, bounds.x - bounds.halfSize, bounds.x + bounds.halfSize);
+      const z = THREE.MathUtils.clamp(current.z, bounds.z - bounds.halfSize, bounds.z + bounds.halfSize);
+      if (current.x !== x || current.z !== z) {
+        if ((current.x - x) * velocity.x > 0) velocity.x = 0;
+        if ((current.z - z) * velocity.z > 0) velocity.z = 0;
+        current.set(x, current.y, z);
+        body.setTranslation(current, true);
+        body.setLinvel(velocity, true);
+      }
+    }
     if (rope) {
       // Check the actual hook point against the player's capsule, not the cable length.
       change.subVectors(rope.anchor.position, current);
@@ -329,7 +398,7 @@ export function createMovement(world, spawn) {
   }
 
   return {
-    current, previous, velocity, fireHook, release, reset, step, prepareStep, finishStep, lineClear, surfaceTarget, shotHit,
+    current, previous, velocity, surfaces, climbableWalls, fireHook, release, reset, step, prepareStep, finishStep, lineClear, surfaceTarget, shotHit,
     touchesSide(other) {
       let touching = false;
       world.contactPair(capsule, other, (manifold) => {
@@ -338,7 +407,10 @@ export function createMovement(world, spawn) {
       return touching;
     },
     ownsCollider(collider) { return collider.parent()?.handle === body.handle; },
+    push(impulse) { body.applyImpulse(impulse, true); },
+    setEnabled(enabled) { body.setEnabled(enabled); },
     remove() { world.removeRigidBody(body); },
+    setBounds(area) { bounds = area; },
     queueJump() { jumpBuffer = 0.13; },
     slacken() { feedCable(0.85); },
     get rope() { return rope; },

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { Batch, clamp, random, solid, glass, luminous, distance } from './geometry.js';
 import { stores } from './art.js';
+import { buildRailway } from './railway.js';
+import { stations, centerLine } from './skyline.js';
 
 export const STEP = 72,
   EDGE = 216,
@@ -355,6 +357,7 @@ function addAetherCore(scene, city) {
   scene.add(beacon);
 
   city.addPost(CORE_X, CORE_Z, 2.55);
+  city.core = root;
 
   return {
     update(dt, time) {
@@ -376,6 +379,11 @@ function addAetherCore(scene, city) {
 }
 
 function tree(b, art, city, x, z, rng, scale = 1) {
+  if (byStairs(x, z)) {
+    // Preserve the seeded layout of the remaining city blocks.
+    for (let i = 0; i < 8 * (3 + crownGeometry.attributes.position.count / 3); i++) rng();
+    return;
+  }
   city.addPost(x, z, 0.19 * scale);
   b.floor(x, 0.205, z, 3.25, 2.65, '#555759');
   b.floor(x, 0.211, z, 2.7, 2.14, '#5e544a');
@@ -406,6 +414,7 @@ function tree(b, art, city, x, z, rng, scale = 1) {
 }
 
 function lamp(b, art, city, x, z, nx, nz) {
+  if (byStairs(x, z)) return;
   city.addPost(x, z, 0.2);
   const col = '#525a63',
     tx = x + nx * 1.85,
@@ -777,9 +786,17 @@ function surroundings(b, art, rng) {
   b.tube([tx, 64, tz], [tx, 70, tz], 0.15, 0.048, 6, '#8c8d92');
 }
 
+function byStairs(x, z) {
+  return stations.some((station) => {
+    const vertical = Math.abs(Math.cos(centerLine.parts[station.edge * 2].yaw)) > 0.5;
+    const dx = Math.abs(x - station.x), dz = Math.abs(z - station.z);
+    return Math.abs((vertical ? dx : dz) - 9.79) < 1.95 && (vertical ? dz : dx) < 17;
+  });
+}
+
 export function createCity(scene, art) {
   const rng = random(8051),
-    city = { blocks: [], parks: [], buckets: new Map() };
+    city = { blocks: [], parks: [], buckets: new Map(), grappleSurfaces: [] };
   const posts = new Map();
   const cellKey = (x, z) => `${Math.floor(x / STEP)},${Math.floor(z / STEP)}`;
   city.addBlock = (x, z, w, d, h) => {
@@ -815,7 +832,7 @@ export function createCity(scene, art) {
   };
   const roads = new Batch();
   drawRoads(roads, art);
-  roads.build(scene);
+  city.grappleSurfaces.push(roads.build(scene));
   for (let ix = 0; ix < 6; ix++)
     for (let iz = 0; iz < 6; iz++) {
       const b = new Batch(),
@@ -925,10 +942,11 @@ export function createCity(scene, art) {
             );
           }
       }
-      b.build(scene);
+      city.grappleSurfaces.push(b.build(scene));
     }
   const edge = new Batch();
   surroundings(edge, art, rng);
+  edge.build(scene);
   for (const axis of [0, 1])
     for (const side of [-1, 1]) {
       const k = side * (EDGE + ROAD + 1.55);
@@ -944,7 +962,8 @@ export function createCity(scene, art) {
       for (let n = -EDGE; n <= EDGE; n += 12)
         edge.box(axis ? n : k, 0.98, axis ? k : n, 0.68, 0.18, 0.68, '#b1a59a');
     }
-  edge.build(scene);
+  city.grappleSurfaces.push(edge.build(scene));
+  city.railway = buildRailway(scene, city);
   const aetherCore = addAetherCore(scene, city);
   city.update = (dt, time) => aetherCore.update(dt, time);
   return city;

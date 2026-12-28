@@ -35,11 +35,11 @@ const zones = [
   ['legs', 0, 0.43, 0.28, 0.25],
 ];
 
-export function characterHit(ray, x, feet, z, height, limit) {
+export function characterHit(ray, x, feet, z, height, limit, scale = 1) {
   let result = null;
   for (const [zone, low, high, width, depth] of zones) {
-    hitBox.min.set(x - width, feet + low * height, z - depth);
-    hitBox.max.set(x + width, feet + high * height, z + depth);
+    hitBox.min.set(x - width * scale, feet + low * height, z - depth * scale);
+    hitBox.max.set(x + width * scale, feet + high * height, z + depth * scale);
     const inside = hitBox.containsPoint(ray.origin);
     if (!inside && !ray.intersectBox(hitBox, hitPoint)) continue;
     const distance = inside ? 0 : ray.origin.distanceTo(hitPoint);

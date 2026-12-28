@@ -7,6 +7,10 @@ import { createMovement, GRAVITY, ROPE_HEIGHT, STEP as PHYS_STEP } from './physi
 import { createCombat, createRifle } from './combat.js';
 import { createHealthBar, drawHealthBar } from './targets.js';
 import { createDuel } from './duel.js';
+import { createGrappleSurfaces, grappleCable } from './grapple.js';
+import { Outbreak, OUTBREAK_START } from './outbreak.js';
+import { createSkyTrain } from './skytrain.js';
+import { grenadeForce, GRENADE_COOLDOWN, GRENADE_FUSE, GRENADE_RADIUS, launchGrenade } from './grenades.js';
 
 export const contracts = [
   {
@@ -16,14 +20,6 @@ export const contracts = [
     first: 'Pick up the parcel on Lantern Row.',
     last: 'Deliver the parcel to West Docks.',
     reward: 650,
-  },
-  {
-    name: 'Last Fare',
-    pickup: { x: 75.2, z: 33 },
-    drop: { x: 144, z: -122 },
-    first: 'Meet the passenger on Lantern Street.',
-    last: 'Take your passenger to Civic Center.',
-    reward: 850,
   },
   {
     name: 'Closing Time',
@@ -43,6 +39,8 @@ const dirs = [
 const colors = ['#8e4642', '#586e82', '#c0ae8b', '#4a7772', '#6e6573', '#9299a1', '#806749'];
 const vec = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const approach = (x, target, max) => x + clamp(target - x, -max, max);
+const BLAST_DAMAGE = 10;
+const BLAST_RADIUS = 6;
 function readSave() {
   try {
     return JSON.parse(localStorage.getItem('afterdark-progress') || '{}') || {};
@@ -59,6 +57,8 @@ export class Game {
     this.vehicles = [];
     this.people = [];
     this.effects = [];
+    this.grenade = null;
+    this.grenadeCooldown = 0;
     this.vehicleRay = new THREE.Ray();
     this.vehicleHitPoint = vec();
     this.vehicleInverse = new THREE.Matrix4();
@@ -71,6 +71,7 @@ export class Game {
     this.menu = '';
     this.playMode = 'single';
     this.duel = null;
+    this.outbreak = null;
     this.health = 100;
     this.heat = 0;
     this.crimeScore = 0;
@@ -81,7 +82,10 @@ export class Game {
     const save = readSave();
     this.money = Number.isFinite(save.money) ? clamp(Math.floor(save.money), 0, 99999999) : 1250;
     this.completed = Number.isInteger(save.completed) ? clamp(save.completed, 0, 999999) : 0;
-    this.jobStage = save.stage === 1 ? 1 : 0;
+    // Preserve an in-progress parcel delivery from older saves, skipping the retired passenger job.
+    this.jobIndex = Number.isInteger(save.jobIndex) ? clamp(save.jobIndex, 0, contracts.length - 1) :
+      (this.completed % 3 === 0 ? 0 : 1);
+    this.jobStage = save.stage === 1 && (Number.isInteger(save.jobIndex) || this.completed % 3 !== 1) ? 1 : 0;
     this.waypoint = null;
     this.route = [];
     this.routeTime = 0;
@@ -126,10 +130,15 @@ export class Game {
     world.createCollider(
       RAPIER.ColliderDesc.cuboid(420, 0.5, 420).setTranslation(0, this.GROUND - 0.5, 0).setFriction(0),
     );
+    const climbableWalls = new Set();
     for (const b of city.blocks) {
-      world.createCollider(
+      const collider = world.createCollider(
         RAPIER.ColliderDesc.cuboid(b.w / 2, b.h / 2, b.d / 2).setTranslation(b.x, b.h / 2, b.z).setFriction(0),
       );
+      climbableWalls.add(collider.handle);
+    }
+    for (const { position, w, d, h, rotation } of city.railway.boxes) {
+      world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(...position).setRotation(rotation).setFriction(0));
     }
     const edge = EDGE + ROAD + 1.6;
     for (const [x, z, w, d] of [
@@ -141,7 +150,10 @@ export class Game {
       world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, 70, d / 2).setTranslation(x, 69, z));
     }
     this.physicsWorld = world;
-    this.movement = createMovement(world, this.SPAWN);
+    this.movement = createMovement(world, this.SPAWN, createGrappleSurfaces(city), climbableWalls);
+    this.skytrain = createSkyTrain(scene, city, world, this.movement.surfaces, (station) => {
+      if (!this.paused && distance(this.pos, station) < 30) this.sound.fx('train');
+    });
     this.rifle = createRifle();
     this.pendingDamage = 0;
     this.combat = createCombat(scene, world, this.movement, {
@@ -154,20 +166,24 @@ export class Game {
       },
       onReload: () => this.sound.fx('reload'),
       onEmpty: () => this.sound.fx('empty'),
-      getPeople: () => this.people,
+      getPeople: () => this.outbreak?.enemies ?? this.people,
       onPersonHit: (person, damage, direction, zone) => this.shootPerson(person, damage, direction, zone),
       findVehicleHit: (ray, range) => this.findVehicleHit(ray, range),
       onVehicleHit: (vehicle) => this.shootVehicle(vehicle),
+      random: () => this.rng(),
+      healPlayer: (amount) => {
+        if (this.health >= 100 || this.health <= 0) return false;
+        this.health = Math.min(100, this.health + amount);
+        return true;
+      },
+      onPickup: (medical, amount) => {
+        this.sound.fx('job');
+        this.notify(medical ? 'Medkit recovered' : 'Ammo recovered', medical ? 'Restores up to 35 HP' : `+${amount} rounds`);
+      },
     });
 
     // grapple cable + surface indicator
-    this.ropePoints = new Float32Array(25 * 3);
-    this.ropeGeometry = new THREE.BufferGeometry();
-    this.ropeAttribute = new THREE.BufferAttribute(this.ropePoints, 3).setUsage(THREE.DynamicDrawUsage);
-    this.ropeGeometry.setAttribute('position', this.ropeAttribute);
-    this.cable = new THREE.Line(this.ropeGeometry, new THREE.LineBasicMaterial({ color: 0xffd18e }));
-    this.cable.frustumCulled = false;
-    this.cable.visible = false;
+    this.cable = grappleCable(24, 0xffd18e);
     scene.add(this.cable);
     this.surfaceIndicator = new THREE.Mesh(
       new THREE.RingGeometry(0.12, 0.22, 16),
@@ -193,22 +209,103 @@ export class Game {
   get footPlayer() {
     return this.duel?.player ?? this.movement;
   }
+  get defenseBoundary() {
+    return this.mission?.bounds ? this.mission : null;
+  }
+  get mission() { return this.outbreak ?? this.duel?.campaign; }
   get weapon() {
     return this.duel ?? this.combat;
   }
-  startDuel(role, slot, send) {
+  startOutbreak() {
+    if (this.outbreak || this.duel) return;
+    this.freeRoam = {
+      car: this.car, vehicles: this.vehicles, ownCar: this.ownCar, player: { ...this.player },
+      pos: this.movement.current.clone(), yaw: this.camYaw, pitch: this.pitch, health: this.health,
+      heat: this.heat, waypoint: this.waypoint, effects: this.effects,
+    };
+    for (const v of this.vehicles) v.physicsBody.setEnabled(false);
+    for (const { model, bar } of [...this.people, ...this.vehicles]) model.root.visible = bar.visible = false;
+    for (const { mesh } of this.effects) mesh.visible = false;
+    this.vehicles = [];
+    this.effects = [];
+    this.heat = 0;
+    this.combat.setActive(true, false, true);
+    this.retryOutbreak(0);
+  }
+  clearOutbreak() {
+    this.outbreak?.dispose();
+    this.outbreak = null;
+    for (const car of [...this.vehicles]) this.removeCar(car);
+    for (const { mesh } of this.effects) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    this.effects = [];
+    this.car = null;
+    this.clearFootControls();
+    this.combat.reset(false);
+    this.marker.visible = true;
+    this.cameraSettled = false;
+    this.eyeHeight = 0.69;
+    this.pendingDamage = 0;
+  }
+  retryOutbreak(checkpoint = this.outbreak?.index ?? 0) {
+    const transfer = checkpoint > 0 && this.outbreak?.phase === 'drive';
+    const kills = this.outbreak?.kills ?? 0;
+    this.clearOutbreak();
+    this.health = 100;
+    this.waypoint = null;
+    this.camYaw = 0;
+    this.pitch = 0;
+    this.outbreak = new Outbreak(this, checkpoint, transfer);
+    const { x, z } = this.outbreak.checkpoint;
+    this.player = { x, z: z + 3, h: 0 };
+    this.movement.reset(vec(x, this.GROUND + 1.07, z + 3));
+    const startInCar = this.outbreak.phase === 'arrival';
+    this.ownCar = this.addCar('coupe', '#a62b38', x + 6, z + 6, 0, startInCar ? 'player' : 'parked');
+    this.ownCar.owned = true;
+    if (startInCar) this.car = this.ownCar;
+    this.outbreak.kills = kills;
+    this.resetCarBodies();
+    this.updateMarker();
+    this.setRoute();
+    this.updateCamera(1, true);
+  }
+  stopOutbreak() {
+    if (!this.outbreak) return;
+    this.clearOutbreak();
+    const { pos, yaw, pitch, ...saved } = this.freeRoam;
+    this.freeRoam = null;
+    Object.assign(this, saved);
+    this.camYaw = yaw;
+    this.pitch = pitch;
+    this.movement.reset(pos);
+    this.combat.setActive(true);
+    for (const v of this.vehicles) v.physicsBody.setEnabled(true);
+    for (const { mesh } of this.effects) mesh.visible = true;
+    this.resetCarBodies();
+    this.updateMarker();
+    this.setRoute();
+    this.updateCamera(1, true);
+  }
+  startDuel(role, slot, send, rules) {
     this.soloPose = { car: this.car, pos: this.movement.current.clone(), yaw: this.camYaw, pitch: this.pitch,
-      eyeHeight: this.eyeHeight, player: { ...this.player } };
+      eyeHeight: this.eyeHeight, player: { ...this.player }, vehicles: this.vehicles, effects: this.effects, waypoint: this.waypoint };
     this.car = null;
     this.combat.reset(false);
     this.combat.setActive(false);
     for (const v of this.vehicles) v.physicsBody.setEnabled(false);
     for (const { model, bar } of [...this.people, ...this.vehicles]) model.root.visible = bar.visible = false;
     for (const { mesh } of this.effects) mesh.visible = false;
+    this.effects = [];
+    this.waypoint = null;
     this.marker.visible = false;
-    this.duel = createDuel({ role, slot, scene: this.scene, world: this.physicsWorld, movement: this.movement,
-      spawn: this.SPAWN, send, onShot: (mine) => { if (mine) this.sound.fx('shot'); },
+    this.duel = createDuel({ role, slot, scene: this.scene, world: this.physicsWorld, city: this.city, movement: this.movement,
+      spawn: this.SPAWN, send, rules, game: this, onShot: (mine) => { if (mine) this.sound.fx('shot'); },
       onHurt: () => this.onDamage?.(),
+      onNotice: (title, detail) => this.notify(title, detail, 'job'),
+      onBlast: () => this.sound.fx('explosion'),
     });
     this.camYaw = this.duel.yaw;
     const { x, z } = this.duel.localStart;
@@ -216,6 +313,14 @@ export class Game {
     this.pitch = 0;
     this.eyeHeight = 0.69;
     this.clearFootControls();
+    if (this.duel.host && this.duel.campaign) {
+      this.vehicles = [];
+      this.coopVan = this.addCar('sedan', '#52767b', OUTBREAK_START.x + 6, OUTBREAK_START.z + 6, 0, 'player');
+      this.coopVan.owned = true;
+      this.car = this.coopVan;
+      this.camYaw = this.car.h;
+      this.setRoute();
+    }
     this.updateCamera(1, true);
   }
   stopDuel() {
@@ -224,6 +329,18 @@ export class Game {
     this.duel = null;
     const solo = this.soloPose;
     this.soloPose = null;
+    if (this.coopVan) this.removeCar(this.coopVan);
+    this.coopVan = null;
+    this.coopVanView?.root.removeFromParent();
+    this.coopVanView = null;
+    this.vehicles = solo.vehicles;
+    for (const { mesh } of this.effects) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    this.effects = solo.effects;
+    this.waypoint = solo.waypoint;
     this.car = solo.car;
     this.player = solo.player;
     this.camYaw = solo.yaw;
@@ -235,6 +352,8 @@ export class Game {
     for (const v of this.vehicles) v.physicsBody.setEnabled(true);
     this.resetCarBodies();
     this.marker.visible = true;
+    this.updateMarker();
+    this.setRoute();
     for (const { mesh } of this.effects) mesh.visible = true;
     this.updateCamera(1, true);
   }
@@ -245,14 +364,18 @@ export class Game {
     this.attackWait = 0;
     this.aimTarget = null;
     this.cable.visible = this.surfaceIndicator.visible = false;
+    this.grappleSound = '';
+    this.clearGrenade();
+    this.grenadeCooldown = 0;
   }
   peerAction(action) {
     this.duel.send({ type: 'action', action, yaw: this.camYaw, pitch: this.pitch });
   }
   get job() {
-    return contracts[this.completed % contracts.length];
+    return contracts[this.jobIndex];
   }
   get objective() {
+    if (this.mission) return this.mission.objective;
     return this.jobStage ? this.job.drop : this.job.pickup;
   }
   save() {
@@ -263,6 +386,7 @@ export class Game {
           money: this.money,
           completed: this.completed,
           stage: this.jobStage,
+          jobIndex: this.jobIndex,
           muted: this.sound.muted,
           radio: this.sound.radio,
         }),
@@ -312,6 +436,7 @@ export class Game {
     this.placeCarBody(v);
     this.updateCarModel(v, 0);
     this.scene.add(model.root, v.bar);
+    this.movement.surfaces.moving.add(model.root);
     this.vehicles.push(v);
     return v;
   }
@@ -380,13 +505,13 @@ export class Game {
         swing: 0,
         points: [],
         next: 0,
-        hp: officer || hostile ? 100 : 70,
-        maxHp: officer || hostile ? 100 : 70,
+        hp: officer ? 300 : hostile ? 100 : 140,
         bar: createHealthBar(hostile || officer),
         downTime: 0,
         alerted: false,
       };
     model.root.position.set(x, 0.14, z);
+    p.maxHp = p.hp;
     this.scene.add(model.root, p.bar);
     this.people.push(p);
     return p;
@@ -505,11 +630,12 @@ export class Game {
     if (distance(this.pos, this.objective) > 4.8) return;
     if (this.jobStage === 0) {
       this.jobStage = 1;
-      this.notify(this.completed % 3 === 1 ? 'Passenger on board' : 'Pickup complete', this.job.last, 'job');
+      this.notify('Pickup complete', this.job.last, 'job');
     } else {
       const reward = this.job.reward;
       this.money += reward;
       this.completed++;
+      this.jobIndex = (this.jobIndex + 1) % contracts.length;
       this.jobStage = 0;
       this.health = clamp(this.health + 20, 0, 100);
       this.notify('Contract complete', `+$${reward.toLocaleString()}  ·  Next job: ${this.job.name}`, 'job');
@@ -533,6 +659,7 @@ export class Game {
     return best;
   }
   carBlocked(x, z, h) {
+    if (this.defenseBoundary && !this.defenseBoundary.contains({ x, z }, 2.5)) return true;
     const sx = Math.sin(h) * 1.46,
       sz = -Math.cos(h) * 1.46;
     return (
@@ -546,7 +673,12 @@ export class Game {
     if (!this.city.blocked(p.x, p.z + dz, 0.31)) p.z += dz;
   }
   interact() {
-    if (this.duel) return;
+    if (this.duel && (!this.duel.campaign || !this.duel.host)) return;
+    if (this.mission?.canBoard) {
+      this.mission.board();
+      return;
+    }
+    if (!this.car && this.outbreak && this.combat.openNearbySupply()) return;
     if (this.car) {
       const c = this.car;
       if (Math.abs(c.speed) > 4.3) {
@@ -566,7 +698,8 @@ export class Game {
         }))
         .find(
           (p) =>
-            !this.city.blocked(p.x, p.z, 0.35) && !this.vehicles.some((v) => v !== c && distance(v, p) < 1.5),
+            (!this.defenseBoundary || this.defenseBoundary.contains(p)) &&
+             !this.city.blocked(p.x, p.z, 0.35) && !this.vehicles.some((v) => v !== c && distance(v, p) < 1.5),
         );
       if (!open) {
         this.notify('Door blocked', 'Move the vehicle into the clear.');
@@ -627,6 +760,7 @@ export class Game {
     this.sound.fx('door');
   }
   crime(weight, label) {
+    if (this.outbreak) return;
     const old = this.heat;
     this.crimeScore = clamp(this.crimeScore + weight, 0.2, 5);
     this.heat = Math.ceil(this.crimeScore);
@@ -693,6 +827,10 @@ export class Game {
     }
   }
   restart(reason = 'Back at the garage') {
+    if (this.outbreak) {
+      this.retryOutbreak();
+      return;
+    }
     this.clearPatrols();
     if (this.car && this.car !== this.ownCar) {
       this.car.mode = 'parked';
@@ -752,7 +890,7 @@ export class Game {
   damage(amount) {
     this.health = Math.max(0, this.health - amount);
     this.onDamage?.();
-    if (this.health <= 0) {
+    if (this.health <= 0 && !this.outbreak) {
       this.money = Math.max(0, this.money - 175);
       this.save();
       this.restart('Busted');
@@ -761,17 +899,20 @@ export class Game {
   impact(v, amount) {
     if (v.hitWait > 0) return;
     v.hitWait = 0.85;
+    if (v === this.coopVan) {
+      this.sound.fx('impact');
+      return;
+    }
     v.hp = Math.max(0, v.hp - amount);
     this.sound.fx('impact');
     this.onDamage?.();
     if (v.hp <= 0) {
       this.explodeVehicle(v);
-      this.money = Math.max(0, this.money - 125);
-      this.save();
-      this.restart('Vehicle wrecked');
+      if (this.car === v) this.exitWreck(v);
     }
   }
   removeCar(v) {
+    this.movement.surfaces.moving.delete(v.model.root);
     this.physicsWorld.removeRigidBody(v.physicsBody);
     this.scene.remove(v.model.root, v.bar);
     for (const beacon of v.model.beacons) beacon.material.dispose();
@@ -800,20 +941,127 @@ export class Game {
     else this.sound.fx('impact');
   }
   explodeVehicle(vehicle) {
+    if (vehicle.wreckTime > 0) return;
     vehicle.wreckTime = 18;
     vehicle.speed = vehicle.vx = vehicle.vz = vehicle.steer = 0;
     vehicle.model.body.rotation.z = 0.12;
-    for (const [color, radius, life, rise] of [[0xffce73, 4.5, 0.42, 3], [0xf35422, 3.2, 0.67, 2], [0x303038, 3.8, 1.3, 2.7]]) {
+    const origin = vec(vehicle.x, vehicle.model.root.position.y + 0.8, vehicle.z);
+    this.showExplosion(origin, BLAST_RADIUS);
+    this.panicNearby(26, vehicle);
+    const inBlast = (target) => origin.distanceToSquared(target) <= BLAST_RADIUS ** 2 && this.city.sight(origin, target);
+    this.combat.damageDrones(BLAST_DAMAGE, inBlast);
+    for (const npc of this.outbreak?.enemies ?? this.people) {
+      if (npc.hp <= 0) continue;
+      const torso = npc.model.root.position.clone();
+      torso.y += 0.9;
+      if (!inBlast(torso)) continue;
+      if (this.outbreak) this.outbreak.hit(npc, BLAST_DAMAGE);
+      else {
+        npc.hp = Math.max(0, npc.hp - BLAST_DAMAGE);
+        if (npc.hp === 0) npc.downTime = 5;
+      }
+    }
+    const player = this.car ? vec(this.car.x, this.car.model.root.position.y + 0.95, this.car.z) : this.movement.current;
+    if (inBlast(player)) this.damage(BLAST_DAMAGE);
+  }
+  showExplosion(origin, radius) {
+    for (const [color, size, life, rise] of [[0xffce73, radius, 0.42, 3], [0xf35422, 3.2, 0.67, 2], [0x303038, 3.8, 1.3, 2.7]]) {
       const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({
         color, transparent: true, depthWrite: false, toneMapped: false,
       }));
-      mesh.position.copy(vehicle.model.root.position).y += 0.8;
+      mesh.position.copy(origin);
       mesh.scale.setScalar(0.65);
       this.scene.add(mesh);
-      this.effects.push({ mesh, life, duration: life, radius, rise });
+      this.effects.push({ mesh, life, duration: life, radius: size, rise });
     }
     this.sound.fx('explosion');
-    this.panicNearby(26, vehicle);
+  }
+  throwGrenade() {
+    if (this.car || this.grenadeCooldown > 0) return;
+    const aim = vec(Math.sin(this.camYaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.camYaw) * Math.cos(this.pitch));
+    const body = launchGrenade(this.physicsWorld, this.movement, aim, this.eyeHeight);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), new THREE.MeshStandardMaterial({ color: 0x789653 }));
+    mesh.position.copy(body.translation());
+    this.scene.add(mesh);
+    this.grenade = { body, mesh, fuse: GRENADE_FUSE };
+    this.grenadeCooldown = GRENADE_COOLDOWN;
+  }
+  clearGrenade() {
+    if (!this.grenade) return;
+    const { body, mesh } = this.grenade;
+    this.physicsWorld.removeRigidBody(body);
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+    this.grenade = null;
+  }
+  updateGrenade(dt) {
+    this.grenadeCooldown = Math.max(0, this.grenadeCooldown - dt);
+    if (!this.grenade) return;
+    const { body, mesh } = this.grenade;
+    mesh.position.copy(body.translation());
+    if ((this.grenade.fuse -= dt) > 0) return;
+    const origin = mesh.position.clone();
+    this.clearGrenade();
+    this.showExplosion(origin, GRENADE_RADIUS);
+    const push = vec();
+    const forceAt = (target) => grenadeForce(this.physicsWorld, origin, target, push);
+    for (const npc of this.outbreak?.enemies ?? this.people) {
+      if (!npc.hp || npc.giant) continue;
+      const force = forceAt(vec(npc.x, npc.model.root.position.y + 1.05, npc.z));
+      if (!force) continue;
+      this.stepPerson(npc, push.x * force * 4, push.z * force * 4);
+      const amount = Math.ceil(78 * force);
+      if (this.outbreak) this.outbreak.hit(npc, amount);
+      else if ((npc.hp = Math.max(0, npc.hp - amount)) === 0) npc.downTime = 5;
+    }
+    this.combat.damageDrones(48, (target) => forceAt(target) > 0);
+    this.physicsWorld.forEachRigidBody((target) => {
+      if (!target.isDynamic() || !target.numColliders() || this.movement.ownsCollider(target.collider(0))) return;
+      const force = forceAt(target.translation());
+      if (force) target.applyImpulse(push.multiplyScalar(force * 12), true);
+    });
+    for (const vehicle of this.vehicles) {
+      if (!vehicle.hp) continue;
+      const force = forceAt(vec(vehicle.x, 0.9, vehicle.z));
+      if (!force) continue;
+      if (vehicle.mode === 'parked') {
+        const x = vehicle.x + push.x * force * 2.4;
+        const z = vehicle.z + push.z * force * 2.4;
+        if (!this.carBlocked(x, z, vehicle.h) && !this.vehicles.some((other) =>
+          other !== vehicle && distance(other, { x, z }) < 3.8)) {
+          vehicle.x = x;
+          vehicle.z = z;
+          this.placeCarBody(vehicle);
+        }
+        continue;
+      }
+      vehicle.vx += push.x * force * 15;
+      vehicle.vz += push.z * force * 15;
+      vehicle.speed = Math.hypot(vehicle.vx, vehicle.vz);
+    }
+    if (!this.car) {
+      const force = forceAt(this.movement.current);
+      if (force) {
+        this.movement.push(push.multiplyScalar(force * 17));
+        this.damage(Math.ceil(48 * force));
+      }
+    }
+  }
+  exitWreck(v) {
+    const candidates = [[2.3, 0], [-2.3, 0], [0, 3.2], [0, -3.2]].map(([x, z]) => ({
+      x: v.x + x * Math.cos(v.h) - z * Math.sin(v.h), z: v.z + x * Math.sin(v.h) + z * Math.cos(v.h),
+    }));
+    const open = candidates.find((p) => !this.city.blocked(p.x, p.z, 0.42) &&
+      (!this.defenseBoundary || this.defenseBoundary.contains(p)));
+    const { x, z } = open ?? v;
+    v.mode = 'parked';
+    this.car = null;
+    Object.assign(this.player, { x, z, h: v.h });
+    this.camYaw = v.h;
+    this.movement.reset(vec(x, this.GROUND + (open ? 1.07 : 3.1), z));
+    this.clearFootControls();
+    this.resetCarBodies();
   }
   drive(dt) {
     const c = this.car,
@@ -856,7 +1104,9 @@ export class Game {
       hit = true;
     }
     if (hit) {
-      if (Math.abs(c.speed) > 5) this.impact(c, Math.min(26, Math.abs(c.speed) * 0.71));
+      const perimeter = this.defenseBoundary && !this.defenseBoundary.contains({ x, z }, 2.5);
+      if (!perimeter && Math.abs(c.speed) > 5) this.impact(c, Math.min(26, Math.abs(c.speed) * 0.71));
+      if (this.car !== c) return;
       c.speed *= -0.23;
     }
     for (const o of this.vehicles) {
@@ -885,6 +1135,7 @@ export class Game {
         }
         if (Math.abs(oldSpeed - o.speed) > 5.5 && c.hitWait <= 0) {
           this.impact(c, Math.min(21, Math.abs(oldSpeed - o.speed) * 0.66));
+          if (this.car !== c) return;
           if (o.mode === 'police') this.damage(3);
           else if (Math.abs(oldSpeed) > 8) this.crime(0.4, 'Hit and run');
         }
@@ -926,26 +1177,32 @@ export class Game {
       .addScaledVector(this.right, strafe);
     if (this.physicsInput.move.lengthSq() > 1) this.physicsInput.move.normalize();
     this.physicsInput.view.copy(this.viewDir);
-    this.physicsInput.slide = this.down('ControlLeft', 'KeyC');
+    this.physicsInput.slide = this.down('KeyC');
     this.physicsInput.sprint = this.down('ShiftLeft', 'ShiftRight');
     this.physicsInput.reel = this.down('KeyE');
+    this.physicsInput.interact = this.physicsInput.reel && !this.paused;
     this.physicsInput.feed = this.down('KeyX');
 
     const firing = !this.paused && (this.firing || this.shotRequested);
     const hookHeld = !this.paused && this.hookHeld;
     if (duel && !duel.host) {
-      const { slide, sprint, reel, feed } = this.physicsInput;
-      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld });
+      const { slide, sprint, reel, feed, interact } = this.physicsInput;
+      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact });
       if (hookHeld && this.hookRequested) this.peerAction('hook');
     } else {
       if (hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
       if (!hookHeld && (m.rope || m.hook)) m.release();
       this.physAcc = Math.min(this.physAcc + dt, 0.1);
       for (let steps = Math.floor(this.physAcc / PHYS_STEP); steps > 0; steps--) {
-        if (duel) duel.hostStep(this.physicsInput, this.eyeHeight, this.right, yaw, firing);
+        this.skytrain.step();
+        if (duel) {
+          if (duel.campaign) this.stepCarBodies(steps);
+          duel.hostStep(this.physicsInput, this.eyeHeight, this.right, yaw, firing);
+        }
         else {
           this.stepCarBodies(steps);
           m.step(this.physicsInput);
+          this.skytrain.checkPlayer(m, this.defenseBoundary, (damage) => this.damage(damage));
         }
         this.physAcc -= PHYS_STEP;
       }
@@ -1004,6 +1261,9 @@ export class Game {
   }
   drawCable() {
     const { rope, hook } = this.footPlayer;
+    const sound = rope ? 'grapple-catch' : hook ? 'grapple-fire' : '';
+    if (sound && sound !== this.grappleSound) this.sound.fx(sound);
+    this.grappleSound = sound;
     this.cable.visible = Boolean(rope || hook);
     if (!this.cable.visible) return;
     this.tmp.copy(this.footPlayer.current);
@@ -1015,13 +1275,11 @@ export class Game {
       : this.tip.lerpVectors(hook.origin, hook.anchor.position, hook.progress);
     const distance = this.tmp.distanceTo(anchor);
     const sag = rope ? Math.min(8, Math.sqrt(Math.max(0, rope.length ** 2 - distance ** 2)) * 0.45) : 0;
-    for (let index = 0; index < this.ropeAttribute.count; index++) {
-      const fraction = index / (this.ropeAttribute.count - 1);
+    this.cable.updatePoints((fraction) => {
       this.target.lerpVectors(this.tmp, anchor, fraction);
       this.target.y -= 4 * sag * fraction * (1 - fraction);
-      this.ropeAttribute.setXYZ(index, this.target.x, this.target.y, this.target.z);
-    }
-    this.ropeAttribute.needsUpdate = true;
+      return this.target;
+    });
     this.cable.material.color.setHex(!rope || rope.tension > 0.015 ? 0xffd18e : 0x68b8b7);
   }
   drawSurfaceIndicator() {
@@ -1077,12 +1335,18 @@ export class Game {
     return target;
   }
   panicNearby(radius, source = this.player) {
+    if (this.outbreak) return;
     for (const p of this.people) {
       if (p.hp > 0 && !p.hostile && distance(p, source) < radius) p.panic = Math.max(p.panic, 3.5 + this.rng() * 2);
     }
   }
   shootPerson(person, damage, direction, zone) {
     if (!person || person.hp <= 0) return;
+    if (this.outbreak) {
+      const hit = this.outbreak.hit(person, damage, zone, this.movement);
+      if (hit) this.sound.fx('impact');
+      return hit;
+    }
     person.hp = Math.max(0, person.hp - damage);
     person.panic = 8;
     person.hitWait = Math.max(person.hitWait, 1.5);
@@ -1309,8 +1573,11 @@ export class Game {
     p.model.root.rotation.y = -p.h;
   }
   drawTargetBars() {
-    for (const p of this.people) {
-      drawHealthBar(p.bar, this.camera, p.x, p.model.root.position.y + 2.05, p.z, p.hp, p.maxHp, 23);
+    if (this.outbreak) this.outbreak.drawBars(this.camera);
+    else {
+      for (const p of this.people) {
+        drawHealthBar(p.bar, this.camera, p.x, p.model.root.position.y + 2.05, p.z, p.hp, p.maxHp, 23);
+      }
     }
     for (const c of this.vehicles) {
       drawHealthBar(c.bar, this.camera, c.x, c.model.root.position.y + 2.05, c.z, c === this.car ? 0 : c.hp, 100, 25);
@@ -1408,13 +1675,26 @@ export class Game {
     return keys.some((k) => this.keys.has(k));
   }
   action(code) {
+    if (this.mission?.flying) return;
+    if (code === 'KeyF' && !this.car && !this.duel?.seated && this.skytrain.atDoor(this.footPlayer.current)) {
+      if (this.duel && !this.duel.host) this.peerAction('train');
+      else this.skytrain.interact(this.footPlayer, this.defenseBoundary);
+      return;
+    }
     if (this.duel) {
-      const action = { Space: 'jump', KeyX: 'slack', KeyR: 'reload', Attack: 'shot', KeyJ: 'shot' }[code];
+      if (this.duel.campaign && code === 'KeyF' && this.duel.host) {
+        this.interact();
+        return;
+      }
+      if (this.duel.seated) return;
+      const action = { Space: 'jump', KeyX: 'slack', KeyR: 'reload', Attack: 'shot', KeyJ: 'shot', KeyE: 'interact', KeyG: 'grenade' }[code];
       if (!action) return;
       if (!this.duel.host) this.peerAction(action);
       else if (action === 'jump') this.movement.queueJump();
       else if (action === 'slack') this.movement.slacken();
       else if (action === 'reload') this.duel.reload();
+      else if (action === 'interact') this.duel.interact();
+      else if (action === 'grenade') this.duel.grenade();
       else this.attack();
       return;
     }
@@ -1435,26 +1715,58 @@ export class Game {
     }
     if (code === 'Space' && !this.car) this.movement.queueJump();
     if (code === 'KeyX' && !this.car) this.movement.slacken();
+    if (code === 'KeyG') this.throwGrenade();
     if (code === 'Attack' || code === 'KeyJ') this.attack();
   }
   update(dt) {
     if (this.duel) {
+      const { campaign, host, transport } = this.duel;
       this.attackWait = Math.max(0, this.attackWait - dt);
+      if (campaign && host && this.car && !this.paused) {
+        const { x, z } = this.car;
+        this.drive(dt);
+        if (this.car && campaign.phase === 'drive') campaign.driven += Math.hypot(this.car.x - x, this.car.z - z);
+        this.coopVan.hitWait = Math.max(0, this.coopVan.hitWait - dt);
+        this.updateCarModel(this.coopVan, dt);
+      } else if (campaign && !host && transport) {
+        if (!this.coopVanView) {
+          this.coopVanView = this.models.car('sedan', '#52767b');
+          this.scene.add(this.coopVanView.root);
+        }
+        const [x, z, heading] = transport;
+        this.coopVanView.root.position.set(x, this.city.sidewalk(x, z) ? 0.139 : 0, z);
+        this.coopVanView.root.rotation.y = -heading;
+      }
       this.footPhysics(dt);
-      this.updateCamera(dt);
+      if (campaign?.flying) {
+        if (host) campaign.updateFlight(dt);
+      } else {
+        if (host) campaign?.update(dt);
+        this.updateCamera(dt);
+      }
+      if (campaign) this.updateEffects(dt);
       this.duel.drawBars(this.camera);
-      this.sound.update(0, false, false, this.paused, 0, this.time);
+      this.sound.update(this.car?.speed ?? 0, Boolean(this.car), this.down('KeyW', 'ArrowUp'), this.paused, 0, this.time);
       return;
     }
     if (this.paused) {
       this.sound.update(0, false, false, true, 0, this.time);
       return;
     }
+    if (this.outbreak?.flying) {
+      this.outbreak.updateFlight(dt);
+      this.sound.update(0, false, false, false, 0, this.time);
+      return;
+    }
     this.time += dt;
     this.attackWait = Math.max(0, this.attackWait - dt);
     this.attackAnim = Math.max(0, this.attackAnim - dt);
     this.routeTime -= dt;
-    if (this.car) this.drive(dt);
+    if (this.car) {
+      const { x, z } = this.car;
+      this.drive(dt);
+      if (this.car && this.outbreak?.phase === 'drive') this.outbreak.driven += Math.hypot(this.car.x - x, this.car.z - z);
+    }
     for (const c of [...this.vehicles]) {
       c.hitWait = Math.max(0, c.hitWait - dt);
       if (c.hp <= 0) {
@@ -1477,14 +1789,32 @@ export class Game {
       if (c.model.root.visible) this.updateCarModel(c, dt);
     }
     if (!this.car) this.footPhysics(dt);
+    else if (this.grenade) {
+      for (let steps = Math.round(dt / PHYS_STEP); steps > 0; steps--) {
+        this.skytrain.step();
+        this.stepCarBodies(steps);
+        this.physicsWorld.step();
+      }
+    } else this.skytrain.skip(dt);
+    this.updateGrenade(dt);
+    this.combat.updateSupplies(dt, !this.car);
     this.city.update?.(dt, this.time);
-    this.peopleUpdate(dt);
-    this.heatUpdate(dt);
-    this.jobUpdate();
+    if (this.outbreak) {
+      this.outbreak.update(dt);
+      if (this.health <= 0) {
+        this.retryOutbreak();
+        this.notify('Signal lost', 'Back at the last checkpoint.');
+        return;
+      }
+    } else {
+      this.peopleUpdate(dt);
+      this.heatUpdate(dt);
+      this.jobUpdate();
+    }
     if (this.routeTime <= 0) this.setRoute();
     this.marker.children[0].material.opacity = 0.62 + Math.sin(this.time * 2.9) * 0.19;
     if (
-      !this.heat &&
+      !this.outbreak && !this.heat &&
       this.car &&
       Math.abs(this.car.speed) < 0.35 &&
       distance(this.car, GARAGE) < 4.0 &&
@@ -1494,6 +1824,19 @@ export class Game {
       this.notify('Service complete', 'Mercury Motor Works  ·  Vehicle and health restored');
       this.sound.fx('job');
     }
+    this.updateEffects(dt);
+    this.updateCamera(dt);
+    this.drawTargetBars();
+    this.sound.update(
+      this.car?.speed || 0,
+      !!this.car,
+      this.down('KeyW', 'ArrowUp'),
+      false,
+      this.heat,
+      this.time,
+    );
+  }
+  updateEffects(dt) {
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const f = this.effects[i];
       f.life -= dt;
@@ -1508,15 +1851,5 @@ export class Game {
         this.effects.splice(i, 1);
       }
     }
-    this.updateCamera(dt);
-    this.drawTargetBars();
-    this.sound.update(
-      this.car?.speed || 0,
-      !!this.car,
-      this.down('KeyW', 'ArrowUp'),
-      false,
-      this.heat,
-      this.time,
-    );
   }
 }

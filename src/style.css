@@ -644,10 +644,73 @@ kbd {
   border-color: #e5b46e7d;
   color: var(--amber);
 }
+#player-hp {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--edge) + 43px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: clamp(154px, 25vw, 304px);
+  padding: 5px 10px;
+  background: #111c22e8;
+  border: 1px solid #f5edcd2b;
+  border-radius: 4px;
+  color: var(--hp-color);
+  font: 700 14px/1 var(--cond);
+  box-shadow: 0 3px 12px #0003;
+}
+#player-hp b {
+  width: 22px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.hp-track {
+  flex: 1;
+  height: 7px;
+  border-radius: 2px;
+  background: #465154;
+  overflow: hidden;
+}
+#hp-fill {
+  display: block;
+  height: 100%;
+  background: var(--hp-color);
+  transition: width 0.15s, background-color 0.15s;
+}
+#dispatch {
+  position: absolute;
+  top: calc(var(--edge) + 54px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(370px, 40vw);
+  background: linear-gradient(110deg, #101e25f5, #14272de8);
+  border-left: 3px solid var(--teal);
+  border-radius: 3px;
+  padding: 12px 15px;
+  box-shadow: 0 4px 14px #0003;
+}
+#dispatch strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--teal);
+  font-size: 10px;
+  letter-spacing: 1.6px;
+}
+#dispatch p {
+  font-size: 14px;
+  line-height: 1.35;
+  margin: 5px 0 0;
+}
+#hud.evacuating > :not(#dispatch, .wash) {
+  display: none;
+}
 #context {
   position: absolute;
   left: 50%;
-  bottom: calc(var(--edge) + 47px);
+  bottom: calc(var(--edge) + 76px);
   transform: translateX(-50%);
   font-size: 12px;
   font-weight: 600;
@@ -1193,6 +1256,15 @@ kbd {
   }
 }
 @media (max-width: 620px) {
+  #dispatch {
+    left: auto;
+    right: var(--edge);
+    transform: none;
+    top: calc(var(--edge) + 92px);
+    width: 46vw;
+    padding: 8px;
+  }
+  #dispatch p { font-size: 12px; }
   :root {
     --edge: 12px;
   }
@@ -1376,6 +1448,7 @@ kbd {
   }
 }
 @media (pointer: coarse) {
+  #player-hp { bottom: calc(var(--edge) + 90px); }
   .quick-bar {
     display: none;
   }
@@ -1404,6 +1477,9 @@ kbd {
     right: var(--edge);
     grid-template-columns: repeat(3, 37px);
     grid-template-rows: repeat(2, 32px);
+  }
+  .grenades .touch-actions {
+    grid-template-columns: repeat(4, 37px);
   }
   .touch-controls button {
     display: grid;
