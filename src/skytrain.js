@@ -70,6 +70,12 @@ function carriageModel(end) {
 function makeCar(world, scene, surfaces, template, train, index) {
   const root = template.clone(true);
   root.name = `SkyTrain ${train.id} / ${index + 1}`;
+  let windows = 0;
+  root.traverse((mesh) => {
+    if (mesh.material !== panes) return;
+    mesh.userData.trainWindow = `${root.name} glass ${++windows}`;
+    mesh.name = mesh.userData.trainWindow;
+  });
   scene.add(root);
   surfaces.moving.add(root);
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
@@ -87,7 +93,7 @@ function makeCar(world, scene, surfaces, template, train, index) {
   const gate = box(1.495, 1.3, 0, 0.12, 2.6, 2.1);
   const doors = [root.getObjectByName('door-1'), root.getObjectByName('door1')];
   const pose = {};
-  const car = { train, index, root, body, gate, nose, doors, pose, open: false,
+  const car = { train, index, root, body, gate, nose, doors, pose, open: false, roofY: PLATFORM + 2.87,
     // Provide the point velocity for the *next* step, including rotation around a bend.
     carry(point, velocity) {
       const x = point.x - car.oldX, z = point.z - car.oldZ;

@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { Batch, canvasTexture, luminous } from './geometry.js';
-import { centerLine, LANE, PLATFORM, routes, stations } from './skyline.js';
+import { centerLine, LANE, PLATFORM, routes, stations, STATION_STAIRS } from './skyline.js';
 
 const steel = '#3f535b', concrete = '#9a9992', rim = '#c7c7bb', amber = '#f6be5c';
 const glass = new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.48,
   side: THREE.DoubleSide, depthWrite: false, shininess: 76 });
+const roofGlasses = ['#b8e7ec', '#99ced4'].map((color) => {
+  const material = glass.clone();
+  material.vertexColors = false;
+  material.color.set(color);
+  material.userData.breakableGlass = 'box';
+  return material;
+});
 const deck = PLATFORM - 1;
 const axis = new THREE.Vector3(0, 1, 0);
 const localPoint = (pose, x, y, z) => [pose.x + Math.cos(pose.yaw) * x + Math.sin(pose.yaw) * z, y,
@@ -106,7 +113,7 @@ function board(root, w, h, x, y, z, yaw, paint) {
   return texture;
 }
 
-function makeStation(scene, city, boxes, displays, station, index) {
+function makeStation(scene, city, boxes, roofPanes, displays, station, index) {
   const pose = centerLine.at(centerLine.stops[index]);
   const root = new THREE.Group();
   root.position.set(station.x, 0, station.z);
@@ -153,15 +160,35 @@ function makeStation(scene, city, boxes, displays, station, index) {
       }
     }
     const roof = index === 3 ? '#7e534b' : index === 4 ? '#4d6786' : '#dae0d5';
-    b.box(x(6.9), height + 3.84, 0, 3.0, 0.18, 37, index === 0 ? '#99ced4' : roof, index === 0 ? glass : undefined);
+    const roofY = height + 3.84;
+    if (index !== 0) slab(6.9, roofY, 0, 3, 0.18, 37, roof);
     if (index === 4) {
       for (let z = -18; z <= 18; z += 0.6) b.box(x(6.9), height + 3.95, z, 3.0, 0.08, 0.115, '#384d62');
     }
-    b.box(x(4.42), height + 3.84, 0, 1.96, 0.13, 37, '#b8e7ec', glass);
     b.box(x(3.47), height + 3.84, 0, 0.16, 0.27, 37.2, color);
     b.box(x(5.55), height + 3.68, 0, 0.08, 0.08, 36.6, '#fff2cf', luminous);
-    collider(boxes, pose, x(5.92), height + 3.84, 0, 4.96, 0.2, 37);
-    for (let z = -18; z <= 18; z += 3) b.box(x(4.45), height + 3.91, z, 1.95, 0.06, 0.08, steel);
+    const frame = [-18.5];
+    for (let z = -18; z <= 18; z += 3) {
+      frame.push(z);
+      slab(4.45, height + 3.91, z, 1.95, 0.06, 0.08, steel);
+      if (index === 0) slab(6.9, height + 3.95, z, 3, 0.06, 0.08, steel);
+    }
+    frame.push(18.5);
+    for (const [offset, width, thickness, material] of [[4.42, 1.96, 0.13, roofGlasses[0]],
+      ...(index === 0 ? [[6.9, 3, 0.18, roofGlasses[1]]] : [])]) {
+      for (let i = 1; i < frame.length; i++) {
+        const z = (frame[i - 1] + frame[i]) / 2;
+        const length = frame[i] - frame[i - 1] - 0.08;
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, thickness, length), material);
+        mesh.name = `Station canopy glass ${roofPanes.length + 1}`;
+        mesh.position.set(x(offset), roofY, z);
+        mesh.userData.roofPane = roofPanes.length;
+        root.add(mesh);
+        collider(boxes, pose, x(offset), roofY, z, width, thickness, length);
+        boxes.at(-1).roofPane = roofPanes.length;
+        roofPanes.push({ mesh, collider: null });
+      }
+    }
     for (const z of [-6, 6]) {
       b.box(x(7.01), height + 0.46, z, 0.59, 0.13, 2.8, '#996349');
       b.box(x(7.28), height + 0.72, z, 0.1, 0.54, 2.8, '#b07c54');
@@ -199,22 +226,24 @@ function makeStation(scene, city, boxes, displays, station, index) {
     displays.push({ route, index, texture, paint });
 
     // Visual treads share one walkable slope, avoiding capsule snags at the risers.
-    const run = 26, rise = height - 0.14, steps = 80;
+    const { across, bottom, top, landing, street } = STATION_STAIRS;
+    const run = bottom - top, rise = height - street, steps = 80;
     const length = Math.hypot(run, rise), pitch = Math.atan2(rise, run);
-    const stairX = x(9.79);
+    const stairX = x(across);
     for (let j = 0; j < steps; j++) {
       const t = (j + 0.5) / steps;
-      b.box(stairX, 0.14 + t * rise - 0.18, 14 - t * run, 2.64, 0.37, run / steps + 0.01, j % 10 ? '#939ba0' : rim);
+      b.box(stairX, street + t * rise - 0.18, bottom - t * run, 2.64, 0.37, run / steps + 0.01, j % 10 ? '#939ba0' : rim);
     }
-    collider(boxes, pose, stairX, 0.14 + rise / 2 - Math.cos(pitch) * 0.16, 1 - Math.sin(pitch) * 0.16,
+    const midStair = (bottom + top) / 2;
+    collider(boxes, pose, stairX, street + rise / 2 - Math.cos(pitch) * 0.16, midStair - Math.sin(pitch) * 0.16,
       2.64, 0.32, length, pitch);
     for (const rail of [-1, 1]) {
-      for (const level of [-0.22, 0.94]) b.tube([stairX + rail * 1.31, 0.14 + level, 14],
-        [stairX + rail * 1.31, height + level, -12], level < 0 ? 0.19 : 0.05, level < 0 ? 0.19 : 0.05, 6, steel);
-      for (let j = 0; j <= 13; j++) b.box(stairX + rail * 1.31, 0.57 + rise * j / 13, 14 - 2 * j, 0.055, 1.02, 0.055, steel);
-      collider(boxes, pose, stairX + rail * 1.31, 0.14 + rise / 2 + 0.47, 1, 0.075, 0.85, length, pitch);
+      for (const level of [-0.22, 0.94]) b.tube([stairX + rail * 1.31, street + level, bottom],
+        [stairX + rail * 1.31, height + level, top], level < 0 ? 0.19 : 0.05, level < 0 ? 0.19 : 0.05, 6, steel);
+      for (let j = 0; j <= 13; j++) b.box(stairX + rail * 1.31, 0.57 + rise * j / 13, bottom - run * j / 13, 0.055, 1.02, 0.055, steel);
+      collider(boxes, pose, stairX + rail * 1.31, street + rise / 2 + 0.47, midStair, 0.075, 0.85, length, pitch);
     }
-    slab(9.56, height - 0.2, -14, 3.22, 0.4, 4, concrete);
+    slab(9.56, height - 0.2, landing, 3.22, 0.4, 4, concrete);
     // A backstop catches the player even when sprinting off the top step.
     slab(9.56, height + 1.15, -15.92, 3.2, 2.3, 0.14, steel);
     slab(11.08, height + 0.53, -14, 0.12, 1.06, 3.95, steel);
@@ -244,7 +273,7 @@ function makeStation(scene, city, boxes, displays, station, index) {
       break;
     }
     for (let z = -18; z <= 18; z += 2) {
-      if (Math.abs(z + 14) <= 2 || (bridge !== null && Math.abs(z - bridge) < 2.5)) continue;
+      if (Math.abs(z - landing) <= 2 || (bridge !== null && Math.abs(z - bridge) < 2.5)) continue;
       b.box(x(7.94), height + 0.49, z, 0.05, 0.98, 2, '#a9dade', glass);
       b.box(x(7.94), height + 1.01, z, 0.085, 0.07, 2, steel);
       collider(boxes, pose, x(7.94), height + 0.51, z, 0.085, 1.02, 2);
@@ -254,10 +283,10 @@ function makeStation(scene, city, boxes, displays, station, index) {
 }
 
 export function buildRailway(scene, city) {
-  const boxes = [], displays = [];
+  const boxes = [], roofPanes = [], displays = [];
   const path = guideway(scene, city, boxes);
-  stations.forEach((station, i) => makeStation(scene, city, boxes, displays, station, i));
-  return { boxes, path, updateBoards(clock) {
+  stations.forEach((station, i) => makeStation(scene, city, boxes, roofPanes, displays, station, i));
+  return { boxes, roofPanes, path, updateBoards(clock) {
     for (const display of displays) {
       const eta = Math.ceil(display.route.arrival(clock, display.index));
       if (display.eta === eta) continue;

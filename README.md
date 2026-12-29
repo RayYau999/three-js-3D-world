@@ -43,17 +43,23 @@ Your health meter sits at the bottom center and shifts from green to red as you 
 
 Building balconies and exterior fire escapes support the player. Rifle shots leave impact marks on scenery and vehicles, shatter building and vehicle windows, and can break fire hydrants into a spray of water. Characters and spherical targets do not get bullet decals.
 
+## Grapple Run · 60s
+
+Choose **Esc → Settings → Play mode → Grapple Run**. Aim for 60 seconds, or take as much time as you need. Follow the teal rings: grapple onto a fire escape, swing to Old Quarter station, ride one stop and grapple onto the train roof. The reticle shows ready, too far or blocked. Restart from the pause menu.
+
 ## SkyTrain · Skyline Loop
 
 Four three-car trains serve **Civic Center → East Gardens → Old Quarter → Ironworks → West Docks** and the reverse route. Press **M** for the teal route, train positions and arrival times in each direction. The nearest station to spawn is **03 Old Quarter**: head south along Marlow Avenue to the station stairs on either sidewalk, or grapple to the platform.
 
-Trains stop for **8 seconds**. Walk through the open doors or press **F** beside one to board. Use the same controls to get off. Inside, you can move around and see the next stop and arrival countdown. You can also grapple onto moving trains, stand on the roof, and jump off with their momentum. Fast trains can knock you off the tracks and cause damage. Zombie defense boundaries restrict train travel during the first four active defenses.
+Trains stop for **8 seconds**. Walk through the open doors or press **F** beside one to board. Use the same controls to get off. Inside, you can move around and see the next stop and arrival countdown. Outside the carriage, jump with **Space** while moving toward the side and keep moving toward it to climb onto the roof. You can also grapple onto moving trains and jump off with their momentum. Fast trains can knock you off the tracks and cause damage. Zombie defense boundaries restrict train travel during the first four active defenses.
 
 ## Zombie · Last Light
 
 Select **Esc → Settings → Play mode → Zombie · Last Light**. Captain Vale sends radio instructions as captions and, where available, browser-synthesized speech. Press **M** to review the last transmission, the defense square and the route.
 
 Hold each district **on foot for three minutes**. You start in a parked car in the first district. Press **F** to get out inside the square and start the defense and its zombie waves. Do the same after driving to each new district. The first four perimeters keep you inside; getting back into a car pauses the timer. Each district introduces a new infected type: Shamblers, Runners, Brutes, Lungers, and Stalkers. Defeat the Breakers in rounds 2–4 as well as running down the timer.
+
+Infected spawn on streets at least **34 metres** from survivors and approach on foot. Regular infected can climb the SkyTrain station stairs to reach either platform; Stalkers can also vault onto the deck.
 
 Round 5 opens the whole city. The giant Foundry King pursues one survivor until that survivor dies or leaves. Run or grapple out of the red circle before a slam, or swing above it. To hurt the giant, attach your grapple to it, rise toward its shoulders, and shoot the glowing collar. Ordinary body shots and grenades do not damage it.
 
@@ -71,7 +77,11 @@ All players must connect to the **same running room server**. On a LAN, run `npm
 
 Three green beams mark the unopened crates without revealing which one holds the cash. Check rooftops and the Old Quarter station platforms. Stand near a crate and press **E** to open it. When the cash is found, the crates and green beams disappear. A red beam and a red **$** on the map track the cash in real time for both teams, even when it is dropped. The ATM appears on the map as **A**. Only deposits score points.
 
-Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Letting go or moving out of range resets the timer. Each deposit earns one team point; the first team to **three deposits** wins. Shots and grenades can move the ATM, but it cannot be destroyed. Press **G** to throw a grenade with a six-second cooldown. The blast pushes players, dropped cash, and the ATM. On death, you drop the cash and respawn at a random clear spot within roughly **50 metres**. Anyone can pick up dropped cash with **E**.
+The three courses rotate through **Old Quarter**, **Civic Center** and **Ironworks**. Try Marlow Avenue or the station rooftops, Belford Street or the elevated station approach, and Foundry Street or the train. Each round the host rolls a **25% chance** to put the ATM on a moving train roof instead. The ATM is revealed only when the cash is found.
+
+Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Everyone sees the countdown. Releasing **E** or moving out of range resets it. The first team to bank **three deposits** wins. Aim at the ATM and **hold left mouse** to tow it, including off a train. Only one player can tow at a time. Walk, sprint or look around while towing; release to use other actions. Tap to shoot instead. Shots and grenades can knock the ATM loose, but cannot destroy it.
+
+Press **G** to throw your grenade. Cash Heist replenishes it after **20 seconds** or immediately on respawn. A defeated player drops the cash and respawns on a clear street within **200 metres** of the death location. Anyone can pick up dropped cash with **E**.
 
 ## Zombie Multiplayer
 
@@ -79,7 +89,7 @@ Open **Esc → Settings → Play mode → Zombie Multiplayer**. The host picks *
 
 The squad starts on foot. Each time a defense is cleared, the convoy unlocks for the trip to the next district or the extraction point. The host presses **F** near the convoy to board together and presses **F** at the destination to get everyone out. You cannot reboard during the next defense. After clearing all five districts, the host boards the helicopter to extract the squad.
 
-Supplies work the same as in solo Last Light: each player begins with **50 rounds loaded and 250 in reserve**. Defense crates can be shot or opened with **F** by any survivor. Each crate drops either **100 rounds** or a **35 HP medkit**, then respawns after **35 seconds**. Drops go to the player who picks them up; an individual respawn does not refill ammunition.
+Supplies work the same as in solo Last Light: each player begins with **50 rounds loaded and 250 in reserve**. Each defense adds one shared crate per additional survivor. Crates can be shot or opened with **F** by any survivor. Each crate drops either **100 rounds** or a **35 HP medkit**, then respawns after **35 seconds**. Drops go to the player who picks them up; an individual respawn does not refill ammunition. In the final round, watch the lock-on banner and slam countdown. The results screen shows each survivor's kills.
 
 ### Multiplayer on Vercel or another static host
 

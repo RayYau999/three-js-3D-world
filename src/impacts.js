@@ -90,7 +90,10 @@ export function createImpacts(scene, city, surfaces, sound) {
   const decals = [];
   const windows = new Map();
   const glass = new Map();
+  const brokenTrainWindows = new Map();
   const particles = [];
+  const roofPanes = city.railway?.roofPanes ?? [];
+  const brokenRoofPanes = new Set();
   const brokenHydrants = new Set();
   const hydrantHits = new Map();
 
@@ -164,27 +167,61 @@ export function createImpacts(scene, city, surfaces, sound) {
   }
 
   function breakGeometry(hit) {
-    const { object, faceIndex } = hit;
-    const original = object.geometry;
+    const { object, faceIndex, point } = hit;
     const stride = object.material.userData.breakableGlass === 'box' ? 36 : 6;
     const start = Math.floor(faceIndex * 3 / stride) * stride;
-    if (!original.index || start + stride > original.index.count) return;
+    const name = object.userData.trainWindow;
+    if (name) return breakTrainWindow([name, start], point) ? { trainWindow: [name, start] } : null;
+    removeGlassFaces(object, start, stride, point);
+    return null;
+  }
+
+  function removeGlassFaces(object, start, stride, point) {
+    const original = object.geometry;
+    if (!original.index || start + stride > original.index.count) return false;
     if (!glass.has(object)) {
       glass.set(object, original);
       object.geometry = original.clone();
     }
     object.geometry.index.array.fill(0, start, start + stride);
     object.geometry.index.needsUpdate = true;
-    spray(hit.point, false);
-    sound.fx('glass');
+    if (point) {
+      spray(point, false);
+      sound.fx('glass');
+    }
+    return true;
+  }
+
+  function breakTrainWindow(entry, point) {
+    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    const [name, start] = entry;
+    if (typeof name !== 'string' || !Number.isInteger(start) || start < 0 || start % 36 !== 0) return false;
+    const key = `${name}:${start}`;
+    if (brokenTrainWindows.has(key)) return false;
+    const mesh = scene.getObjectByName(name);
+    if (!mesh?.userData.trainWindow || !removeGlassFaces(mesh, start, 36, point)) return false;
+    brokenTrainWindows.set(key, entry);
+    return true;
+  }
+
+  function breakRoofPane(id, point) {
+    if (!goodId(id, roofPanes.length) || brokenRoofPanes.has(id)) return false;
+    brokenRoofPanes.add(id);
+    const { mesh, collider } = roofPanes[id];
+    mesh.visible = false;
+    collider?.setEnabled(false);
+    if (point) {
+      spray(point, false);
+      sound.fx('glass');
+    }
+    return true;
   }
 
   function hitSurface(hit, authority = true) {
     if (!hit || hit.root?.userData.noBulletMark) return null;
-    if (hit.object.material.userData.breakableGlass) {
-      breakGeometry(hit);
-      return null;
-    }
+    const roofPane = hit.object.userData.roofPane;
+    if (roofPane !== undefined) return authority && breakRoofPane(roofPane, hit.point) ? { roofPane } : null;
+    if (hit.object.material.userData.breakableGlass) return breakGeometry(hit);
     const pane = facadePane(hit);
     if (pane && authority && breakFacade(pane, true)) return { pane };
     const hydrant = hit.object.userData.hydrant;
@@ -209,6 +246,8 @@ export function createImpacts(scene, city, surfaces, sound) {
     receive(from, end, effect) {
       if (effect?.pane) breakFacade(effect.pane, true);
       else if (effect?.hydrant !== undefined) breakHydrant(effect.hydrant, true);
+      else if (effect?.roofPane !== undefined) breakRoofPane(effect.roofPane, vector(end) ? new THREE.Vector3().fromArray(end) : null);
+      else if (effect?.trainWindow) breakTrainWindow(effect.trainWindow, vector(end) ? new THREE.Vector3().fromArray(end) : null);
       else if (vector(from) && vector(end)) {
         const origin = new THREE.Vector3().fromArray(from);
         const travel = new THREE.Vector3().fromArray(end).sub(origin);
@@ -216,12 +255,20 @@ export function createImpacts(scene, city, surfaces, sound) {
         if (length > 0 && length <= 160) hitSurface(surfaces.shoot(origin, travel.normalize(), length + 0.35), false);
       }
     },
-    snapshot() { return { hydrants: [...brokenHydrants], windows: [...windows.values()].map(({ pane }) => pane) }; },
+    snapshot() {
+      return { hydrants: [...brokenHydrants], windows: [...windows.values()].map(({ pane }) => pane),
+        roofPanes: [...brokenRoofPanes], trainWindows: [...brokenTrainWindows.values()] };
+    },
     sync(state) {
       if (!Array.isArray(state?.hydrants) || state.hydrants.length > city.hydrants.length ||
-        !Array.isArray(state.windows) || state.windows.length > MAX_WINDOWS) return;
+        !Array.isArray(state.windows) || state.windows.length > MAX_WINDOWS ||
+        (state.roofPanes !== undefined && (!Array.isArray(state.roofPanes) || state.roofPanes.length > roofPanes.length))) return;
       for (const id of state.hydrants) breakHydrant(id, false);
       for (const pane of state.windows) breakFacade(pane, false);
+      for (const id of state.roofPanes ?? []) breakRoofPane(id, null);
+      if (Array.isArray(state.trainWindows) && state.trainWindows.length <= 160) {
+        for (const entry of state.trainWindows) breakTrainWindow(entry, null);
+      }
     },
     update(dt) {
       for (let i = particles.length - 1; i >= 0; i--) {
@@ -252,9 +299,16 @@ export function createImpacts(scene, city, surfaces, sound) {
         object.geometry = original;
       }
       for (const id of brokenHydrants) city.hydrants[id].cap.visible = true;
+      for (const id of brokenRoofPanes) {
+        const { mesh, collider } = roofPanes[id];
+        mesh.visible = true;
+        collider?.setEnabled(true);
+      }
       for (const item of particles) removeParticles(item);
       decals.length = particles.length = 0;
       windows.clear(); glass.clear(); brokenHydrants.clear(); hydrantHits.clear();
+      brokenRoofPanes.clear();
+      brokenTrainWindows.clear();
     },
   };
 }

@@ -1157,6 +1157,44 @@ kbd {
     inset 0 0 6px #9ee4c73b,
     0 0 3px #18252b;
 }
+#aim-reticle[data-aim='blocked'] { border-color: #ff746b; border-style: dashed; }
+#aim-reticle[data-aim='far'] { border-color: #ffcf7d; border-radius: 1px; }
+#aim-reticle[data-aim='tow'] { border-color: #71e6ff; }
+#grapple-status, #match-progress {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #131e25ed;
+  color: #f2f4ed;
+  border-radius: 4px;
+  pointer-events: none;
+  font: 700 13px var(--cond);
+  letter-spacing: 0.075em;
+  text-align: center;
+}
+#grapple-status { top: calc(50% + 24px); padding: 5px 9px; }
+#match-progress {
+  --accent: #81edd7;
+  top: 13%;
+  padding: 9px 14px;
+  min-width: 186px;
+  max-width: 44vw;
+  border-top: 2px solid var(--accent);
+}
+#match-progress.danger { --accent: #ff7665; background: #471e1fec; }
+#match-progress b { display: block; color: var(--accent); margin-bottom: 3px; }
+#match-progress i, #match-progress em { display: block; height: 3px; }
+#match-progress i { margin-top: 6px; background: #ffffff28; }
+#match-progress em { background: var(--accent); }
+.results { margin: 12px 0 18px; }
+.results > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 9px 2px;
+  border-bottom: 1px solid #ffffff26;
+  font-size: 14px;
+}
+.results span { color: var(--amber); }
 #aim-reticle.hit-confirmed {
   border-color: #ffbe76;
   box-shadow: 0 0 9px #ffbe7699;

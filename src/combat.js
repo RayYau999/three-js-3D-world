@@ -186,11 +186,8 @@ export function createCombat(scene, world, movement, options = {}) {
   addCrate(2.5, GROUND_LEVEL + 0.72, 66, 1.3);
 
   function fire(origin, direction, right) {
-    // Cars have separate shot hitboxes, so their movement colliders cannot mask weapon damage.
-    const hit = movement.shotHit(origin, direction, SHOT_RANGE, (collider) => {
-      const body = collider.parent();
-      return !body?.isKinematic() || Boolean(body.userData?.trainCar);
-    });
+    // Cars have separate shot hitboxes; the train's rendered shell handles windows.
+    const hit = movement.shotHit(origin, direction, SHOT_RANGE, (collider) => !collider.parent()?.isKinematic());
     const colliderDistance = hit?.timeOfImpact ?? SHOT_RANGE;
     const surface = options.impacts?.trace(origin, direction, Math.min(SHOT_RANGE, colliderDistance + 0.65));
     let distance = Math.min(colliderDistance, surface?.distance ?? SHOT_RANGE);

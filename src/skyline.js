@@ -1,5 +1,6 @@
 // Local +Z follows the loop clockwise, +X is the outside of the viaduct.
 export const PLATFORM = 16.5;
+export const STATION_STAIRS = { across: 9.79, bottom: 14, top: -12, landing: -14, street: 0.14 };
 export const LANE = 1.85;
 export const DWELL = 8;
 const SPEED = 60 / 3.6;
@@ -70,6 +71,29 @@ export function platformAt(position) {
     const across = dx * Math.cos(pose.yaw) - dz * Math.sin(pose.yaw);
     const along = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
     if (Math.abs(across) >= 3.4 && Math.abs(across) <= 8.05 && Math.abs(along) <= 19) return { index, across, along };
+  }
+  return null;
+}
+
+export function stationStairPath(index, side) {
+  const { across, bottom, top, landing, street } = STATION_STAIRS;
+  return [platformPoint(index, side * across, bottom + 1.4, street - PLATFORM),
+    platformPoint(index, side * across, bottom, street - PLATFORM),
+    platformPoint(index, side * across, top), platformPoint(index, side * across, landing),
+    platformPoint(index, side * 6.4, landing)];
+}
+
+export function stationAccessAt(position) {
+  const deck = platformAt(position);
+  if (deck) return deck;
+  const { across: center, bottom, top, landing, street } = STATION_STAIRS;
+  for (const [index, pose] of poses.entries()) {
+    const dx = position.x - pose.x, dz = position.z - pose.z;
+    const across = dx * Math.cos(pose.yaw) - dz * Math.sin(pose.yaw);
+    const along = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
+    if (Math.abs(Math.abs(across) - center) > 1.45 || along < landing - 1.5 || along > bottom) continue;
+    const floor = street + Math.min(1, (bottom - along) / (bottom - top)) * (PLATFORM - street);
+    if (position.y >= floor + 0.35 && position.y < floor + 2.5) return { index, across, along, onStairs: true };
   }
   return null;
 }

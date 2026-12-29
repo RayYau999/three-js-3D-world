@@ -245,7 +245,9 @@ function mapPaint(canvas, game, full) {
     c.fillText(`↻ ${times[0] ? times[0] + 's' : 'NOW'}  ↺ ${times[1] ? times[1] + 's' : 'NOW'}`, x, y + 18);
     c.restore();
   });
-  if (game.mission) {
+  if (game.practice) {
+    marker(game.practice.target, '#71efdb', '◎', true);
+  } else if (game.mission) {
     const { objective, phase, boss, round } = game.mission;
     if ((phase === 'hold' || phase === 'arrival') && round < 5) {
       const half = game.mission.halfSize;
@@ -334,6 +336,8 @@ export class HUD {
         <div class="status-sub"><span class="vitals">${icon('heart', 12)}<b id="health">100</b></span><div class="heat"><span id="heat-label">HEAT</span><span id="stars">${Array.from({ length: 5 }, () => icon('star', 13)).join('')}</span></div></div></section>
       <section class="job-card"><div class="job-top"><span class="job-emblem">${icon('case', 13)}</span><strong id="job-label">STREET JOB</strong><i></i><span id="job-num">01</span></div><h1 id="job-name">Night Courier</h1><p id="job-text"></p><div class="job-range"><b class="tiny-diamond"></b><span id="job-range"></span></div></section>
       <div id="destination" aria-hidden="true"><div class="dest-diamond">${icon('case', 15)}</div><span id="dest-dist"></span><i></i></div>
+      <aside id="match-progress" role="status" hidden><b id="match-label"></b><span id="match-detail"></span><i><em id="match-fill"></em></i></aside>
+      <span id="grapple-status" hidden></span>
       <aside class="radar-block"><button id="radar-button" class="radar" data-action="map" title="Open city map (M)" aria-label="Open city map"><canvas id="radar"></canvas><span class="radar-n">N</span><span class="radar-key">M</span><span class="radar-corner"></span></button>
       <div class="location">${icon('pin', 22)}<div><strong id="district">Old Quarter</strong><span id="street">Marlow Avenue</span></div></div></aside>
       <div id="context" hidden></div><nav class="quick-bar" aria-label="Game shortcuts"><button data-action="help" title="Show all controls"><kbd id="move-key">WASD</kbd><span id="move-label">Drive</span></button><button data-action="interact"><kbd>F</kbd><span id="interact-label">Exit car</span></button><button id="attack-hint" data-action="touch-attack" hidden><kbd>LMB</kbd><span>Fire</span></button><button id="equip-hint" data-action="equip" hidden><kbd>RMB</kbd><span>Grapple</span></button><button data-action="map"><kbd>M</kbd><span>Map</span></button><button data-action="pause"><kbd>ESC</kbd><span>Pause</span></button></nav>
@@ -390,11 +394,14 @@ export class HUD {
       if (game.playMode === e.target.value) return;
       game.playMode = e.target.value;
       this.lobby.close();
+      game.stopPractice();
       game.stopOutbreak();
+      if (game.playMode === 'practice') game.startPractice();
       if (game.playMode === 'zombie' || game.playMode === 'zombie-debug') game.startOutbreak();
       this.renderMenu();
     });
     game.onEvacuated = () => this.open('evacuated');
+    game.onPracticeComplete = () => this.open('practice-complete');
     this.root.querySelectorAll('[data-hold]').forEach((el) => {
       let heldKey;
       el.addEventListener('pointerdown', (e) => {
@@ -443,8 +450,14 @@ export class HUD {
   click(action) {
     const g = this.game;
     g.sound.unlock();
+    if (action === 'retry-practice') {
+      g.practice.restart();
+      this.close();
+      return;
+    }
     if (action === 'free-roam' || action === 'replay') {
-      if (g.duel?.campaign) {
+      if (g.practice) g.stopPractice();
+      if (g.duel) {
         g.playMode = 'single';
         this.lobby.close();
         this.close();
@@ -500,6 +513,8 @@ export class HUD {
   }
   open(mode) {
     const g = this.game;
+    if (g.duel?.heist?.finished) mode = 'heist-complete';
+    if (g.practice?.stage === 4) mode = 'practice-complete';
     if (g.mission?.phase === 'complete') mode = 'evacuated';
     if (g.menu === 'pause' && mode !== 'pause') this.menuReturn = 'pause';
     else if (!g.menu || mode === 'pause') this.menuReturn = '';
@@ -544,7 +559,7 @@ export class HUD {
     }
   }
   escape() {
-    if (this.game.menu === 'evacuated') return;
+    if (['evacuated', 'practice-complete', 'heist-complete'].includes(this.game.menu)) return;
     if (!this.game.menu) this.open('pause');
     else if (this.menuReturn === 'pause') this.open('pause');
     else this.close();
@@ -554,20 +569,35 @@ export class HUD {
       button = (action, ic, label, end = '') =>
         `<button data-action="${action}" class="menu-row">${icon(ic, 19)}<span>${label}</span><small>${end}</small></button>`;
     const closeAction = this.menuReturn ? 'back' : 'close';
-    if (g.menu === 'evacuated') {
+    const results = (unit) => `<div class="results">${g.duel.results.map(({ id, mine, points, team }) =>
+      `<div><strong>${team} ${id + 1}${mine ? ' · YOU' : ''}</strong><span>${points} ${unit}</span></div>`).join('')}</div>`;
+    if (g.menu === 'heist-complete') {
+      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-label="Cash Heist results">
+        <div class="overline"><i></i> CASH HEIST &nbsp; / &nbsp; FINAL SCORE</div>
+        <h2>${g.duel.heist.result} wins<span>.</span></h2><p class="menu-caption">Blue &nbsp; ${g.duel.score} &nbsp; Red</p>
+        ${results('banked')}<button class="primary-row" data-action="free-roam">Leave room ${icon('arrow', 18)}</button></section>`;
+    } else if (g.menu === 'practice-complete') {
+      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-label="Practice results">
+        <div class="overline"><i></i> OLD QUARTER &nbsp; / &nbsp; GRAPPLE RUN</div>
+        <h2>${g.practice.time.toFixed(1)} seconds<span>.</span></h2><p class="menu-caption">${g.practice.time <= 60 ? 'Under the 60-second target!' : 'Route complete. Try to beat 60 seconds.'}</p>
+        <button class="primary-row" data-action="retry-practice">Run again ${icon('arrow', 18)}</button>${button('free-roam', 'play', 'Free roam')}</section>`;
+    } else if (g.menu === 'evacuated') {
       this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-label="Mission complete">
         <div class="overline"><i></i> OPERATION LAST LIGHT &nbsp; / &nbsp; 05 OF 05</div>
         <h2>Extracted<span>.</span></h2><p class="menu-caption">Five districts secured. ${g.mission.kills} infected down. The last ferry is clear of the bay.</p>
-        <button class="primary-row" data-action="free-roam">Return to free roam ${icon('arrow', 18)}</button>
+        ${g.duel ? results('infected down') : ''}<button class="primary-row" data-action="free-roam">Return to free roam ${icon('arrow', 18)}</button>
         ${g.duel ? '' : button('replay', 'play', 'Play again')}</section>`;
     } else if (g.menu === 'pause') {
-      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-modal="true" aria-label="Pause menu"><div class="menu-brand">${brand}</div><div class="overline"><i></i> PORT SABLE &nbsp;/&nbsp; ${g.duel ? 'PVP' : g.outbreak ? 'LAST LIGHT' : 'FREE ROAM'}</div><h2>${g.duel ? 'Match menu' : 'Game paused'}<span>.</span></h2><p class="menu-caption">${g.duel ? 'The match continues while this menu is open.' : `${district(g.pos)} <b>·</b> ${streetName(g.pos)}`}</p><button class="primary-row" data-action="close">${icon('play', 17)} Resume game ${icon('arrow', 18)}</button><div class="menu-rows">${button('settings', 'controls', 'Settings', g.playMode.toUpperCase())}${button('map', 'map', 'City map', 'M')}${button('help', 'controls', 'Controls', '?')}${g.duel ? '' : button('restart', 'garage', g.outbreak ? 'Restart checkpoint' : 'Return to garage', '↗')}</div><div class="menu-foot">AFTERDARK <i></i> PORT SABLE CITY</div></section>`;
+      const modeName = g.practice ? 'GRAPPLE RUN' : g.mission ? 'LAST LIGHT' : g.duel ? 'CASH HEIST' : 'FREE ROAM';
+      const restartLabel = g.practice ? 'Restart run' : g.outbreak ? 'Restart checkpoint' : 'Return to garage';
+      this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-modal="true" aria-label="Pause menu"><div class="menu-brand">${brand}</div><div class="overline"><i></i> PORT SABLE &nbsp;/&nbsp; ${modeName}</div><h2>${g.duel ? 'Match menu' : 'Game paused'}<span>.</span></h2><p class="menu-caption">${g.duel ? 'The match continues while this menu is open.' : `${district(g.pos)} <b>·</b> ${streetName(g.pos)}`}</p><button class="primary-row" data-action="close">${icon('play', 17)} Resume game ${icon('arrow', 18)}</button><div class="menu-rows">${button('settings', 'controls', 'Settings', g.playMode.toUpperCase())}${button('map', 'map', 'City map', 'M')}${button('help', 'controls', 'Controls', '?')}${g.duel ? '' : button('restart', 'garage', restartLabel, '↗')}</div><div class="menu-foot">AFTERDARK <i></i> PORT SABLE CITY</div></section>`;
     } else if (g.menu === 'settings') {
       this.overlay.innerHTML = `<section class="menu-panel settings-panel" role="dialog" aria-modal="true" aria-label="Settings">
         <div class="dialog-head"><div><div class="overline"><i></i> GAME OPTIONS</div><h2>Settings<span>.</span></h2></div>
         <button class="icon-btn" data-action="${closeAction}" aria-label="Close settings">${icon('cross')}</button></div>
         <div class="menu-rows"><label class="play-mode-row" for="play-mode">Play mode <select id="play-mode">
         <option value="single" ${g.playMode === 'single' ? 'selected' : ''}>Single player</option>
+        <option value="practice" ${g.playMode === 'practice' ? 'selected' : ''}>Grapple Run · 60s</option>
         <option value="zombie" ${g.playMode === 'zombie' ? 'selected' : ''}>Zombie · Last Light</option>
         <option value="zombie-debug" ${g.playMode === 'zombie-debug' ? 'selected' : ''}>Zombie · Debug (5s)</option>
         <option value="zombie-multiplayer" ${g.playMode === 'zombie-multiplayer' ? 'selected' : ''}>Zombie Multiplayer · 1–4</option>
@@ -582,6 +612,10 @@ export class HUD {
       }
       if (g.playMode === 'zombie-multiplayer') get('lobby-slot').insertAdjacentHTML('afterbegin',
         '<p class="help-note">Everyone starts on foot and plays on the same team. Clear each defense to unlock the convoy, then have the host press F to board together.</p>');
+      if (g.playMode === 'pvp') get('lobby-slot').insertAdjacentHTML('afterbegin',
+        '<p class="help-note">Hold LMB on the ATM to tow it. Release to fight or bank. The ATM can appear on a moving train. First team to three deposits wins.</p>');
+      if (g.practice) get('lobby-slot').innerHTML = `<p class="help-note">Follow the teal rings: grapple to a fire escape, swing to Old Quarter station, ride one stop, then grapple onto the train roof. Aim for 60 seconds.</p>
+        <button class="primary-row" data-action="close">${icon('play', 17)} Enter Grapple Run ${icon('arrow', 18)}</button>`;
       if (g.outbreak) get('lobby-slot').innerHTML = `<p class="help-note">${g.outbreak.debug
         ? 'Hold each amber square on foot for five seconds, then drive to the next. Bosses spawn, but defeating them is optional in Debug mode.'
         : 'Captain Vale needs five districts secured. Hold each amber square on foot for three minutes, then drive to the next. Press F to use a car or open a supply crate.'}</p>
@@ -604,12 +638,13 @@ export class HUD {
             <aside class="map-info">
               <span class="overline">CURRENT DISTRICT</span><h3>${district(g.pos)}</h3>
               <span class="map-street">${streetName(g.pos)}</span><hr/>
-                ${g.mission ? `<span class="overline amber">LAST LIGHT · ${g.mission.round}/5</span><h4>${g.objective.name}</h4>
+                ${g.practice ? `<span class="overline amber">GRAPPLE RUN</span><h4>${g.practice.name}</h4><p>${g.practice.instruction}</p>` :
+                g.mission ? `<span class="overline amber">LAST LIGHT · ${g.mission.round}/5</span><h4>${g.objective.name}</h4>
                 <p id="atlas-mission-text">${g.mission.instruction}</p><small id="atlas-mission-progress">${g.mission.progress}</small><hr/><p id="atlas-mission-radio"></p>
                <div class="legend"><span><b class="amber">◆</b>Objective</span><span><b class="teal">C</b>Vehicle</span><span><b>!</b>Boss</span></div>` :
                 g.duel ? `<span class="overline amber">CASH HEIST</span><h4 id="atlas-score">${g.duel.score}</h4><p>Blue · Red</p>
                 <div class="legend"><span><b>➤</b>You</span><span><b class="team-blue">➤</b>Blue player</span><span><b class="team-red">➤</b>Red player</span></div>
-                <p>Green 1–3 — Unopened crates<br>Red $ — Live cash location<br>A — ATM</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
+                <p>Green 1–3 — Unopened crates<br>Red $ — Live cash location<br>A — ATM</p><p>${g.duel.heist?.course.routes ?? ''}</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
                <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
                <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>`}
             </aside>
@@ -621,7 +656,7 @@ export class HUD {
       if (g.mission) get('atlas-mission-radio').textContent = g.mission.radio;
       this.mapTransform = mapPaint(get('atlas'), g, true);
       get('atlas').addEventListener('click', (e) => {
-        if (g.duel || g.outbreak) return;
+        if (g.duel || g.outbreak || g.practice) return;
         const rect = e.currentTarget.getBoundingClientRect(),
           p = this.mapTransform(e.clientX - rect.left, e.clientY - rect.top);
         if (g.city.blocked(p.x, p.z, 0.25)) {
@@ -661,6 +696,10 @@ export class HUD {
   update(dt, force = false) {
     const g = this.game;
     this.elapsed += dt;
+    if (g.duel?.heist?.finished && g.menu !== 'heist-complete') {
+      this.open('heist-complete');
+      return;
+    }
     if (g.paused) {
       if (g.duel && g.menu === 'map' && (force || this.elapsed >= 0.085)) {
         this.elapsed = 0;
@@ -681,8 +720,10 @@ export class HUD {
       dist = distance(p, g.objective);
     const heist = g.duel?.heist;
     const atmMarker = heist?.markers.find(({ label }) => label === 'A')?.position;
+    const practice = g.practice;
     const destDistance = atmMarker ? distance(p, atmMarker) : dist;
-    if (atmMarker) this.project.copy(atmMarker).y += 1.65;
+    if (practice) this.project.copy(practice.target).y += 1.2;
+    else if (atmMarker) this.project.copy(atmMarker).y += 1.65;
     else this.project.set(g.objective.x, 3.21 + Math.sin(g.time * 2) * 0.14, g.objective.z);
     this.project.project(g.camera);
     const dest = get('destination'),
@@ -691,8 +732,8 @@ export class HUD {
         this.project.z < 1 &&
         Math.abs(this.project.x) < 0.93 &&
         Math.abs(this.project.y) < 0.81 &&
-        destDistance > 6 &&
-        destDistance < 175;
+        destDistance > (practice ? 2 : 6) &&
+        (atmMarker || practice || destDistance < 175);
     dest.hidden = !show;
     if (show) {
       dest.style.left = `${(this.project.x * 0.5 + 0.5) * 100}%`;
@@ -707,8 +748,19 @@ export class HUD {
     );
     this.set('cash', cash(g.money));
     const mission = g.mission;
+    const warning = mission?.giantWarning;
+    const banking = heist?.banking;
+    const banner = get('match-progress');
+    banner.hidden = !warning && !banking;
+    if (warning || banking) {
+      banner.classList.toggle('danger', Boolean(warning?.danger));
+      this.set('match-label', warning?.label ?? `${banking.team.toUpperCase()} TEAM · BANKING`);
+      this.set('match-detail', warning ? (warning.time === null ? 'Grapple the giant · aim for its neck' :
+        `SLAM ${warning.time.toFixed(1)}s · ${warning.danger ? 'RUN OR GRAPPLE UP' : 'OUT OF RANGE'}`) : `${banking.left.toFixed(1)}s left`);
+      get('match-fill').style.width = `${100 * (warning?.progress ?? banking.progress)}%`;
+    }
     const hp = clamp(Math.ceil(g.duel?.health ?? g.health), 0, 100);
-    this.set('play-label', g.duel?.campaign ? `SURVIVORS ${g.duel.playerCount}/${MATCH_SIZE}` :
+    this.set('play-label', practice ? 'GRAPPLE RUN' : g.duel?.campaign ? `SURVIVORS ${g.duel.playerCount}/${MATCH_SIZE}` :
       g.duel ? `${g.duel.team.toUpperCase()} TEAM` : mission ? 'LAST LIGHT' : 'FREE ROAM');
     this.set('health', hp);
     this.set('hp-count', hp);
@@ -722,18 +774,18 @@ export class HUD {
     get('stars').hidden = Boolean(g.duel || mission);
     this.starEls.forEach((star, i) => star.classList.toggle('on', i < g.heat));
     get('stars').classList.toggle('searching', g.searching);
-    this.set('job-label', mission ? (mission.index === 5 ? 'EXTRACTION' : 'LAST LIGHT') : heist ? 'CASH HEIST' : g.duel ? 'PVP SCORE' : 'STREET JOB');
-    this.set('job-num', mission ? `${mission.round}/5` : g.duel ? `${g.duel.playerCount}/${MATCH_SIZE}` : String(g.jobIndex + 1).padStart(2, '0'));
-    this.set('job-name', mission?.objective.name ?? g.duel?.score ?? g.job.name);
+    this.set('job-label', practice ? 'OLD QUARTER' : mission ? (mission.index === 5 ? 'EXTRACTION' : 'LAST LIGHT') : heist ? heist.course.name.toUpperCase() : g.duel ? 'PVP SCORE' : 'STREET JOB');
+    this.set('job-num', practice ? `${practice.stage + 1}/4` : mission ? `${mission.round}/5` : g.duel ? `${g.duel.playerCount}/${MATCH_SIZE}` : String(g.jobIndex + 1).padStart(2, '0'));
+    this.set('job-name', practice?.name ?? mission?.objective.name ?? g.duel?.score ?? g.job.name);
     const riding = g.duel?.campaign && g.duel.seated && !g.duel.host;
     this.set('job-text', riding ? 'In the convoy · the host drives and gets everyone out' :
-      mission?.instruction ?? heist?.instruction ?? (g.duel ? 'Blue · Red' : g.jobStage ? g.job.last : g.job.first));
+      practice?.instruction ?? mission?.instruction ?? heist?.instruction ?? (g.duel ? 'Blue · Red' : g.jobStage ? g.job.last : g.job.first));
     const grenadeCooldown = g.duel?.grenadeCooldown ?? g.grenadeCooldown;
     const grenadeHint = grenadeCooldown > 0 ? `${Math.ceil(grenadeCooldown)}s` : 'ready';
     const progress = mission?.progress ?? (heist ? 'Blue · Red' : g.duel ? `Your points: ${g.duel.points}` : meters(dist));
-    const canThrow = !g.car && !g.duel?.seated && (!g.duel || Boolean(heist || g.duel.campaign));
-    this.set('job-range', canThrow ? `${progress} | G: grenade ${grenadeHint}` : progress);
-    this.set('dest-dist', `${atmMarker ? 'ATM · ' : ''}${meters(destDistance)}`);
+    const canThrow = !practice && !heist?.towing && !g.car && !g.duel?.seated && (!g.duel || Boolean(heist || g.duel.campaign));
+    this.set('job-range', practice ? `${practice.time.toFixed(1)}s · Target 60s` : canThrow ? `${progress} | G: grenade ${grenadeHint}` : progress);
+    this.set('dest-dist', `${atmMarker ? (heist.trainId !== null ? 'TRAIN ATM · ' : 'ATM · ') : ''}${meters(destDistance)}`);
     this.set('district', district(p));
     this.set('street', streetName(p));
     const car = g.car;
@@ -795,11 +847,11 @@ export class HUD {
       get('equip-hint').hidden = !!car;
       this.last.driving = !!car;
     }
-    const vehicleControl = !g.duel || g.duel.host && Boolean(g.duel.campaign);
+    const vehicleControl = !practice && (!g.duel || g.duel.host && Boolean(g.duel.campaign));
     const nearby = vehicleControl && !car && g.nearestCar();
     const canUseVehicle = vehicleControl && (car || !g.convoyLocked || mission?.canBoard);
     const rail = !car && !g.duel?.seated && g.skytrain.hint(g.footPlayer.current, g.defenseBoundary);
-    const trainDoor = rail && !g.defenseBoundary && g.skytrain.atDoor(g.footPlayer.current);
+    const trainDoor = rail && !heist?.towing && !g.defenseBoundary && g.skytrain.atDoor(g.footPlayer.current);
     if (trainDoor) {
       this.set('interact-label', trainDoor.inside ? 'Exit train' : 'Board train');
       this.set('touch-interact', trainDoor.inside ? 'Exit' : 'Board');
@@ -820,6 +872,11 @@ export class HUD {
     else if (nearby) ctx.innerHTML = `<kbd>F</kbd> Enter ${cars[nearby.type].name}`;
     const reticle = get('aim-reticle');
     reticle.hidden = !!car || Boolean(riding);
+    const status = heist?.towing ? 'tow' : g.footPlayer.rope || g.footPlayer.hook ? 'attached' : g.movement.aimStatus;
+    const feedback = get('grapple-status');
+    feedback.hidden = reticle.hidden || !practice || status === 'none';
+    this.set('grapple-status', ({ ready: 'RMB · GRAPPLE', blocked: 'BLOCKED', far: 'TOO FAR', attached: 'E · REEL IN' })[status] ?? '');
+    reticle.dataset.aim = status;
     if (!reticle.hidden) {
       reticle.style.left = '50%';
       reticle.style.top = '50%';
@@ -827,7 +884,7 @@ export class HUD {
       reticle.classList.toggle('hit-confirmed', g.weapon.hitFlash);
     }
     const ammoBox = get('ammo-readout');
-    ammoBox.hidden = !!car || Boolean(riding);
+    ammoBox.hidden = !!car || Boolean(riding || practice);
     if (!ammoBox.hidden) {
       const { ammo: count, magazine: mag, reloading, reloadProgress, reserve } = g.weapon;
       this.set('ammo-count', reloading ? '··' : String(count).padStart(2, '0'));

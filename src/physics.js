@@ -26,6 +26,8 @@ const AIR_GRAPPLE_GRAVITY_SCALE = 0.5;
 const DOWN = { x: 0, y: -1, z: 0 };
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 };
 const STATIC = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
+const STANDING_HEIGHT = CAPSULE_HALF_STEM + CAPSULE_RADIUS;
+const trainClimbTop = (car) => car ? car.roofY + STANDING_HEIGHT + 0.10 : Infinity;
 
 export function createMovement(world, spawn, surfaces, climbableWalls) {
   const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
@@ -63,6 +65,7 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
   let bounds = null;
   let climbLimit = null;
   let climbWall = null;
+  let climbTrain = null;
   let releasedGrapple = false;
   let climbedSinceLanding = false;
 
@@ -75,14 +78,20 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
   }
 
   function surfaceTarget(origin, aim, from) {
-    const anchor = surfaces.pick(origin, aim, MAX_RANGE + origin.distanceTo(from));
+    const anchor = surfaces.pick(origin, aim, MAX_RANGE + origin.distanceTo(from) + 30);
+    aimStatus = 'none';
     if (!anchor) return null;
     const { position, surfaceNormal } = anchor;
+    aimStatus = 'blocked';
     if (direction.subVectors(from, position).dot(surfaceNormal) <= 0) return null;
     const distance = position.distanceTo(from);
-    if (distance < MIN_ATTACH_RANGE || distance > MAX_RANGE || !surfaces.clear(from, position)) return null;
+    if (distance > MAX_RANGE) { aimStatus = 'far'; return null; }
+    if (distance < MIN_ATTACH_RANGE || !surfaces.clear(from, position)) return null;
+    aimStatus = 'ready';
     return anchor;
   }
+
+  let aimStatus = 'none';
 
   function groundNormal() {
     foot.copy(current).y -= (crouched ? CROUCH_HALF_STEM : CAPSULE_HALF_STEM) - 0.04;
@@ -146,7 +155,7 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
     velocity.set(0, 0, 0);
     ground = null;
     lastTrain = trainSupport = null;
-    climbLimit = climbWall = null;
+    climbLimit = climbWall = climbTrain = null;
     releasedGrapple = climbedSinceLanding = false;
     coyote = jumpBuffer = jumpCooldown = grappleJumpFlash = 0;
   }
@@ -281,16 +290,34 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
   function wallClimb(input) {
     const grappleClimb = releasedGrapple && !climbedSinceLanding && jumpBuffer > 0;
     if (climbLimit === null && !grappleClimb) return false;
-    const remaining = climbLimit === null ? WALL_CLIMB_HEIGHT : climbLimit - current.y;
+    const limit = climbLimit ?? current.y + WALL_CLIMB_HEIGHT;
+    const roofClearance = trainClimbTop(climbTrain);
+    const remaining = Math.min(limit, roofClearance) - current.y;
     const pushing = climbWall === null ? input.move.lengthSq() > 0 : input.move.dot(wallNormal) < -0.35;
     if (!ground && !crouched && !hook && !rope && pushing && remaining > 0.001) {
       // Check near the soles so the player keeps climbing until their feet clear a ledge.
       foot.copy(current).y -= CAPSULE_HALF_STEM + CAPSULE_RADIUS - 0.025;
       if (climbWall === null) direction.copy(input.move).normalize();
       else direction.copy(wallNormal).negate();
-      const hit = world.castRayAndGetNormal(new RAPIER.Ray(foot, direction), CAPSULE_RADIUS + 0.22, true, STATIC);
-      if (hit && climbableWalls.has(hit.collider.handle) && Math.abs(hit.normal.y) < 0.1 &&
-        input.move.dot(hit.normal) < -0.35 && (climbWall === null || climbWall === hit.collider.handle)) {
+      const range = CAPSULE_RADIUS + 0.22;
+      const low = world.castRayAndGetNormal(new RAPIER.Ray(foot, direction), range, true, STATIC);
+      let hit = low;
+      // At an open doorway the floor probe sees no wall. Grab the overhead lip
+      // instead, while the capsule stays outside the carriage until roof height.
+      if (!hit && !climbTrain && climbWall === null) {
+        for (const height of [0.8, 1.7]) {
+          foot.copy(current).y += height;
+          const upper = world.castRayAndGetNormal(new RAPIER.Ray(foot, direction), range, true, STATIC);
+          const car = upper?.collider.parent()?.userData?.trainCar;
+          if (!car || foot.y < car.roofY - 0.29 || foot.y > car.roofY) continue;
+          hit = upper;
+          break;
+        }
+      }
+      const train = hit?.collider.parent()?.userData?.trainCar;
+      const exterior = !train || change.subVectors(current, train.body.translation()).dot(hit.normal) > 1.2;
+      if (hit && (train ? exterior : climbableWalls.has(hit.collider.handle)) && Math.abs(hit.normal.y) < 0.1 &&
+        input.move.dot(hit.normal) < -0.35 && (climbWall === null || (climbTrain ? climbTrain === train : climbWall === hit.collider.handle))) {
         if (climbWall === null) {
           // An airborne climb after a grapple measures its rise from the wall grab.
           climbLimit ??= current.y + WALL_CLIMB_HEIGHT;
@@ -298,17 +325,31 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
           jumpBuffer = 0;
         }
         climbWall = hit.collider.handle;
+        climbTrain = train ?? null;
         wallNormal.copy(hit.normal);
-        velocity.copy(wallNormal).multiplyScalar(-WALL_CLIMB_PUSH);
-        velocity.y = Math.min(WALL_CLIMB_SPEED, remaining / STEP);
+        velocity.copy(wallNormal).multiplyScalar(low ? -WALL_CLIMB_PUSH : 0);
+        if (climbTrain) {
+          climbTrain.carry(current, planar);
+          velocity.add(planar);
+        }
+        velocity.y = Math.min(WALL_CLIMB_SPEED, (Math.min(climbLimit, trainClimbTop(climbTrain)) - current.y) / STEP);
         return true;
       }
       if (climbWall === null) return false;
+      if (!hit && climbTrain) {
+        climbTrain.carry(current, velocity);
+        velocity.y = Math.min(WALL_CLIMB_SPEED, remaining / STEP);
+        return true;
+      }
       // Carry the player onto a low ledge once their feet clear the face.
       if (!hit) velocity.copy(wallNormal).multiplyScalar(-WALL_CLIMB_PUSH);
     }
+    if (climbTrain && pushing && !crouched && !hook && !rope && current.y >= roofClearance - 0.001) {
+      climbTrain.carry(current, velocity);
+      velocity.addScaledVector(wallNormal, -WALL_CLIMB_PUSH);
+    }
     if (climbWall !== null) velocity.y = Math.min(0, velocity.y);
-    climbLimit = climbWall = null;
+    climbLimit = climbWall = climbTrain = null;
     return false;
   }
 
@@ -366,7 +407,7 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
   function finishStep() {
     current.copy(body.translation());
     velocity.copy(body.linvel());
-    if (climbWall !== null && velocity.y <= 0) climbLimit = climbWall = null;
+    if (climbWall !== null && velocity.y <= 0) climbLimit = climbWall = climbTrain = null;
     if (bounds) {
       const x = THREE.MathUtils.clamp(current.x, bounds.x - bounds.halfSize, bounds.x + bounds.halfSize);
       const z = THREE.MathUtils.clamp(current.z, bounds.z - bounds.halfSize, bounds.z + bounds.halfSize);
@@ -409,6 +450,13 @@ export function createMovement(world, spawn, surfaces, climbableWalls) {
     ownsCollider(collider) { return collider.parent()?.handle === body.handle; },
     push(impulse) { body.applyImpulse(impulse, true); },
     setEnabled(enabled) { body.setEnabled(enabled); },
+    cancelActions() {
+      release();
+      jumpBuffer = slideLeft = 0;
+      climbLimit = climbWall = climbTrain = null;
+      releasedGrapple = false;
+    },
+    get aimStatus() { return aimStatus; },
     remove() { world.removeRigidBody(body); },
     setBounds(area) { bounds = area; },
     queueJump() { jumpBuffer = 0.13; },

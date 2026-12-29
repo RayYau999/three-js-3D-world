@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { roadRoute } from './city.js';
+import { EDGE, STEP as STREET_SPACING, roadRoute } from './city.js';
 import { angleDelta, Batch, distance, TAU } from './geometry.js';
 import { posePerson } from './models.js';
 import { rescueHelicopter } from './rescue.js';
 import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
-import { PLATFORM, platformAt, platformPoint, stations } from './skyline.js';
+import { PLATFORM, platformAt, platformPoint, stations, stationAccessAt, stationStairPath } from './skyline.js';
 
 const HOLD_SECONDS = 180;
 const DEBUG_HOLD_SECONDS = 5;
@@ -13,6 +13,8 @@ const HORDE_MULTIPLIER = 2;
 const SLAM_RADIUS = 12;
 const SLAM_WINDUP = 1.25;
 const GIANT_SCALE = 7;
+const MIN_SPAWN_DISTANCE = 34;
+const streetCenter = (value) => THREE.MathUtils.clamp(Math.round(value / STREET_SPACING) * STREET_SPACING, -EDGE, EDGE);
 const ZOMBIES = [
   { type: 7, name: 'Shamblers', pace: 2.0, scale: 1, damage: 5, reach: 1.48 },
   { type: 8, name: 'Runners', pace: 4.0, scale: 0.91, damage: 6, reach: 1.40 },
@@ -35,6 +37,8 @@ const PHASES = new Set(['arrival', 'hold', 'drive', 'board', 'flight', 'complete
 
 export function validOutbreakState(state) {
   return state && PHASES.has(state.phase) && Number.isInteger(state.index) && state.index >= 0 && state.index <= zones.length &&
+    (state.lock === null || Number.isInteger(state.lock) && state.lock >= 0 && state.lock < 4) &&
+    Number.isFinite(state.windup) && state.windup >= 0 && state.windup <= SLAM_WINDUP &&
     Number.isFinite(state.remaining) && Number.isFinite(state.elapsed) && Number.isSafeInteger(state.kills) &&
     typeof state.radio === 'string' && state.radio.length < 500 && Number.isFinite(state.radioTime) &&
     Array.isArray(state.enemies) && state.enemies.length <= 60 && state.enemies.every((enemy) =>
@@ -107,6 +111,16 @@ export class Outbreak {
   get bounds() { return this.phase === 'hold' && this.round < 5 ? { x: this.objective.x, z: this.objective.z, halfSize: HALF_SIZE } : null; }
   get round() { return Math.min(5, this.index + 1); }
   get flying() { return this.phase === 'flight' || this.phase === 'complete'; }
+  get giantWarning() {
+    if (!this.boss?.giant || !this.boss.hp || this.boss.lock == null) return null;
+    const mine = this.boss.lock === (this.party?.slot ?? 0);
+    const label = mine ? 'GIANT LOCKED ON YOU' : `GIANT TARGET · SURVIVOR ${this.boss.lock + 1}`;
+    const remaining = this.boss.slamTime;
+    const player = this.game.footPlayer.current;
+    const danger = this.slam.visible && player.y < 3.6 && distance(player, this.slam.position) < SLAM_RADIUS;
+    return { danger, label, time: this.slam.visible ? Math.max(0, remaining) : null,
+      progress: this.slam.visible ? Math.max(0, remaining / SLAM_WINDUP) : 0 };
+  }
   get inZone() {
     if (this.party?.remote) return this.remoteInZone;
     const { car, player } = this.game;
@@ -165,10 +179,14 @@ export class Outbreak {
 
   supplyPoints() {
     const { x, z } = this.objective;
+    const clear = (point) => !this.game.city.blocked(point.x, point.z, 1.5) &&
+      !this.game.vehicles.some((car) => distance(car, point) < 3);
     const points = [[5, 5], [-5, -5], [12, 4], [-12, -4], [-4, 12], [4, -12]]
-      .map(([dx, dz]) => ({ x: x + dx, z: z + dz }))
-      .filter((point) => !this.game.city.blocked(point.x, point.z, 1.5) &&
-        !this.game.vehicles.some((car) => distance(car, point) < 3));
+      .map(([dx, dz]) => ({ x: x + dx, z: z + dz })).filter(clear);
+    // Keep the solo placements and add one shared supply per extra survivor.
+    const extra = Math.max(0, (this.party?.targets().length ?? 1) - 1);
+    const backup = [[-4, -12], [4, 12], [-5, 5], [5, -5], [0, 16], [0, -16]];
+    points.push(...backup.map(([dx, dz]) => ({ x: x + dx, z: z + dz })).filter(clear).slice(0, extra));
     stations.forEach((station, i) => {
       if (this.round === 5 || this.contains(station)) points.push(platformPoint(i, -5.9, 5));
     });
@@ -177,15 +195,23 @@ export class Outbreak {
 
   spawn(boss = false) {
     const g = this.game;
+    const targets = this.roster;
+    const focus = this.round === 5 && targets.length ? targets[Math.floor(g.rng() * targets.length)].pos : this.objective;
     let point;
-    for (let attempt = 0; attempt < 32; attempt++) {
+    for (let attempt = 0; attempt < 72; attempt++) {
       const angle = g.rng() * TAU;
-      const r = 20 + g.rng() * 10;
-      const x = this.objective.x + Math.sin(angle) * r;
-      const z = this.objective.z + Math.cos(angle) * r;
+      const r = 40 + g.rng() * 27;
+      let x = focus.x + Math.sin(angle) * r;
+      let z = focus.z + Math.cos(angle) * r;
+      const lane = (g.rng() - 0.5) * 9;
+      const streetX = streetCenter(x), streetZ = streetCenter(z);
+      if (Math.abs(x - streetX) < Math.abs(z - streetZ)) x = streetX + lane;
+      else z = streetZ + lane;
       const candidate = { x, z };
-      if (g.city.blocked(x, z, 0.9) || !g.city.sight(candidate, this.objective) || distance(candidate, g.pos) < 9 ||
-        g.vehicles.some((car) => distance(car, candidate) < 3) || this.enemies.some((e) => distance(e, candidate) < 1)) continue;
+      const approach = distance(candidate, focus);
+      if (approach < MIN_SPAWN_DISTANCE || approach > 78 || g.city.blocked(x, z, 0.9) ||
+        targets.some(({ pos }) => distance(candidate, pos) < MIN_SPAWN_DISTANCE) ||
+        g.vehicles.some((car) => distance(car, candidate) < 3) || this.enemies.some((e) => distance(e, candidate) < 1.65)) continue;
       point = candidate;
       break;
     }
@@ -198,7 +224,7 @@ export class Outbreak {
     const hp = boss ? (final ? 2400 : 450 + 130 * this.round) : 120 + 50 * this.index;
     const scale = boss ? (final ? GIANT_SCALE : 1.52) : variant.scale;
     Object.assign(enemy, point, { id: ++this.nextEnemyId, hp, maxHp: hp, boss, giant: final, phase: g.rng() * TAU,
-      swing: 0, hitWait: 0, downTime: 0, targetId: null, slamTime: 0, slamCooldown: 3, leap: null, platform: null,
+      swing: 0, hitWait: 0, downTime: 0, targetId: null, lock: null, slamTime: 0, slamCooldown: 3, leap: null, platform: null, stairs: null,
       pace: boss ? (final ? 5.5 : 3.45) : variant.pace + g.rng() * 0.55,
       reach: variant.reach, damage: variant.damage,
       h: Math.atan2(g.pos.x - point.x, point.z - g.pos.z) });
@@ -306,6 +332,47 @@ export class Outbreak {
     return null;
   }
 
+  stationTarget(enemy, target, dt) {
+    const platform = stationAccessAt(target.motion.current);
+    const from = enemy.platform;
+    if (!enemy.stairs) {
+      const sameDeck = from && platform && !platform.onStairs && from.index === platform.index &&
+        Math.sign(from.across) === Math.sign(platform.across);
+      if ((!from && !platform) || sameDeck) return target.pos;
+      const { index, across } = from ?? platform;
+      const path = stationStairPath(index, Math.sign(across));
+      if (from) path.reverse();
+      if (distance(enemy, path[0]) > 0.52) return path[0];
+      enemy.stairs = { path, next: 0, destination: from ? null : platform };
+    }
+    const { stairs } = enemy;
+    const goal = stairs.path[stairs.next];
+    const current = enemy.model.root.position;
+    const dx = goal.x - current.x, dy = goal.y - current.y, dz = goal.z - current.z;
+    const left = Math.hypot(dx, dy, dz);
+    const step = enemy.pace * 0.9 * dt;
+    const travel = left <= step ? 1 : step / left;
+    if (Math.hypot(dx, dz) > 0.015) enemy.h += angleDelta(enemy.h, Math.atan2(dx, -dz)) * Math.min(1, dt * 10);
+    current.set(current.x + dx * travel, current.y + dy * travel, current.z + dz * travel);
+    enemy.x = current.x;
+    enemy.z = current.z;
+    if (travel === 1 && ++stairs.next === stairs.path.length) {
+      enemy.platform = stairs.destination;
+      enemy.stairs = null;
+    }
+    return null;
+  }
+
+  animateEnemy(enemy, dt, pace, slamming = false) {
+    const { model } = enemy;
+    enemy.phase += dt * (pace || enemy.pace * 0.35) * 2.7;
+    model.root.rotation.y = -enemy.h;
+    posePerson(model, enemy.phase, pace);
+    model.arms[0].rotation.x = slamming ? 2.4 : 1.19 + 0.18 * Math.sin(enemy.phase);
+    model.arms[1].rotation.x = slamming ? 2.4 : enemy.swing ? 1.7 : 1.07 - 0.2 * Math.sin(enemy.phase);
+    model.root.rotation.z = Math.sin(enemy.phase / 2) * 0.066;
+  }
+
   chase(enemy, dt, targets) {
     const g = this.game;
     const { model } = enemy;
@@ -324,9 +391,18 @@ export class Outbreak {
       }
     }
     if (!player) return;
-    if (enemy.giant) enemy.targetId = player.id;
-    const goal = enemy.type === 13 ? this.stalkerTarget(enemy, player, dt) : player.pos;
-    if (!goal) return;
+    if (enemy.giant) {
+      enemy.targetId = player.id;
+      enemy.lock = player.slot ?? 0;
+    }
+    const vault = enemy.type === 13 && (enemy.leap || (!enemy.stairs && platformAt(player.motion.current)));
+    const goal = enemy.giant ? player.pos : vault ? this.stalkerTarget(enemy, player, dt) : this.stationTarget(enemy, player, dt);
+    if (!goal) {
+      // Attack players on the same staircase without hitting anyone through a deck.
+      if (enemy.stairs) this.tryBite(enemy, player, distance(player.pos, enemy));
+      this.animateEnemy(enemy, dt, enemy.pace);
+      return;
+    }
     const near = distance(goal, enemy);
     const clear = g.city.sight(enemy, goal);
     const target = clear ? goal : roadRoute(enemy, goal).find((p) => distance(enemy, p) > 1) ?? goal;
@@ -334,7 +410,7 @@ export class Outbreak {
     enemy.h += angleDelta(enemy.h, bearing) * Math.min(1, dt * 7);
     const scale = model.root.scale.y;
     const slamming = enemy.giant && this.updateSlam(enemy, dt, targets, player);
-    const pace = !slamming && near > 0.95 * scale ? enemy.pace : 0;
+    const pace = !slamming && near > (goal === player.pos ? 0.95 * scale : 0.36) ? enemy.pace : 0;
     let vx = Math.sin(enemy.h) * pace, vz = -Math.cos(enemy.h) * pace;
     for (const other of this.enemies) {
       if (other === enemy || other.hp <= 0) continue;
@@ -355,22 +431,22 @@ export class Outbreak {
     if (goal === player.pos && !enemy.giant && !enemy.platform && player.car && near < 2.4 && Math.abs(player.car.speed) > 5 && !enemy.hitWait) {
       this.hit(enemy, Math.round(Math.abs(player.car.speed) * 9));
       enemy.hitWait = 1;
-    } else if (goal === player.pos && !enemy.giant && !player.car && clear && near < enemy.reach * scale &&
-      Math.abs(player.motion.current.y - model.root.position.y) < 2.1 * scale && !enemy.hitWait) {
-      enemy.hitWait = 1.35;
-      enemy.swing = 0.4;
-      if (this.attackCooldown <= 0) {
-        this.attackCooldown = 0.65;
-        player.damage(enemy.boss ? 17 : enemy.damage);
-      }
-    }
-    enemy.phase += dt * enemy.pace * 2.7;
+    } else if (goal === player.pos && !enemy.giant && clear) this.tryBite(enemy, player, near);
     g.placePerson(enemy);
     if (enemy.platform) model.root.position.y = PLATFORM;
-    posePerson(model, enemy.phase, pace);
-    model.arms[0].rotation.x = slamming ? 2.4 : 1.19 + 0.18 * Math.sin(enemy.phase);
-    model.arms[1].rotation.x = slamming ? 2.4 : enemy.swing ? 1.7 : 1.07 - 0.2 * Math.sin(enemy.phase);
-    model.root.rotation.z = Math.sin(enemy.phase / 2) * 0.066;
+    this.animateEnemy(enemy, dt, pace, slamming);
+  }
+
+  tryBite(enemy, player, near) {
+    const root = enemy.model.root;
+    const height = player.motion.current.y - root.position.y;
+    if (player.car || enemy.hitWait || near >= enemy.reach * root.scale.y || height < -0.5 || height >= 2.1 * root.scale.y) return;
+    enemy.hitWait = 1.35;
+    enemy.swing = 0.4;
+    if (this.attackCooldown <= 0) {
+      this.attackCooldown = 0.65;
+      player.damage(enemy.boss ? 17 : enemy.damage);
+    }
   }
 
   secure() {
@@ -496,6 +572,7 @@ export class Outbreak {
     const round = (number) => Math.round(number * 100) / 100;
     return { phase: this.phase, index: this.index, kills: this.kills, remaining: this.remaining ?? 0,
       elapsed: this.elapsed, radio: this.radio, radioTime: this.radioTime, inZone: this.inZone,
+      lock: this.boss?.lock ?? null, windup: this.slam.visible ? this.boss.slamTime : 0,
       slam: this.slam.visible ? this.slam.position.toArray() : null,
       enemies: this.enemies.map((enemy) => {
         const root = enemy.model.root;
@@ -536,6 +613,8 @@ export class Outbreak {
       enemy.model.root.scale.setScalar(scale);
       if (type === 9 || giant) {
         this.boss = enemy;
+        enemy.lock = state.lock;
+        enemy.slamTime = state.windup;
         enemy.name = giant ? 'the Foundry King' : 'the Breaker';
       }
       deadOrGone.delete(id);

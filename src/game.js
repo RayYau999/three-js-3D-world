@@ -11,6 +11,7 @@ import { createGrappleSurfaces, grappleCable } from './grapple.js';
 import { Outbreak, OUTBREAK_START } from './outbreak.js';
 import { createSkyTrain } from './skytrain.js';
 import { createImpacts } from './impacts.js';
+import { createPractice } from './practice.js';
 import { grenadeForce, GRENADE_COOLDOWN, GRENADE_FUSE, GRENADE_RADIUS, launchGrenade } from './grenades.js';
 
 export const contracts = [
@@ -138,8 +139,9 @@ export class Game {
       );
       climbableWalls.add(collider.handle);
     }
-    for (const { position, w, d, h, rotation } of [...city.railway.boxes, ...city.balconies]) {
-      world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(...position).setRotation(rotation).setFriction(0));
+    for (const { position, w, d, h, rotation, roofPane } of [...city.railway.boxes, ...city.balconies]) {
+      const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(...position).setRotation(rotation).setFriction(0));
+      if (roofPane !== undefined) city.railway.roofPanes[roofPane].collider = collider;
     }
     const edge = EDGE + ROAD + 1.6;
     for (const [x, z, w, d] of [
@@ -223,6 +225,31 @@ export class Game {
   }
   get weapon() {
     return this.duel ?? this.combat;
+  }
+  startPractice() {
+    this.beforePractice = { pos: this.movement.current.clone(), player: { ...this.player }, car: this.car,
+      yaw: this.camYaw, pitch: this.pitch, waypoint: this.waypoint };
+    this.car = null;
+    this.waypoint = null;
+    this.route = [];
+    this.marker.visible = false;
+    this.combat.setActive(false);
+    this.practice = createPractice(this);
+  }
+  stopPractice() {
+    if (!this.practice) return;
+    this.practice.dispose();
+    this.practice = null;
+    this.clearFootControls();
+    const { pos, player, car, yaw, pitch, waypoint } = this.beforePractice;
+    this.beforePractice = null;
+    Object.assign(this, { player, car, camYaw: yaw, pitch, waypoint });
+    this.movement.reset(pos);
+    this.combat.setActive(true);
+    this.marker.visible = true;
+    this.updateMarker();
+    this.setRoute();
+    this.updateCamera(1, true);
   }
   startOutbreak() {
     if (this.outbreak || this.duel) return;
@@ -384,6 +411,7 @@ export class Game {
     return contracts[this.jobIndex];
   }
   get objective() {
+    if (this.practice) return this.practice.target;
     if (this.mission) return this.mission.objective;
     return this.jobStage ? this.job.drop : this.job.pickup;
   }
@@ -841,6 +869,7 @@ export class Game {
     }
   }
   restart(reason = 'Back at the garage') {
+    if (this.practice) return this.practice.restart();
     if (this.outbreak) {
       this.retryOutbreak();
       return;
@@ -902,6 +931,7 @@ export class Game {
     this.notify(reason, 'Marlow Avenue  ·  Old Quarter');
   }
   damage(amount) {
+    if (this.practice) return;
     this.health = Math.max(0, this.health - amount);
     this.onDamage?.();
     if (this.health <= 0 && !this.outbreak) {
@@ -1200,10 +1230,12 @@ export class Game {
     this.physicsInput.feed = this.down('KeyX');
 
     const firing = !this.paused && (this.firing || this.shotRequested);
-    const hookHeld = !this.paused && this.hookHeld;
+    this.physicsInput.primary = !this.paused && this.firing;
+    const hookHeld = !this.paused && !duel?.heist?.towing && this.hookHeld;
     if (duel && !duel.host) {
-      const { slide, sprint, reel, feed, interact } = this.physicsInput;
-      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact });
+      const { slide, sprint, reel, feed, interact, primary } = this.physicsInput;
+      duel.aim(this.viewDir, this.eyeHeight);
+      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact, primary });
       if (hookHeld && this.hookRequested) this.peerAction('hook');
     } else {
       if (hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
@@ -1235,7 +1267,7 @@ export class Game {
     this.eyeHeight = damp(this.eyeHeight, slideEye, 14, dt);
     this.tmp.copy(cur);
     this.tmp.y += this.eyeHeight;
-    if (!duel) this.combat.step(dt, this.tmp, this.viewDir, this.right, firing);
+    if (!duel && !this.practice) this.combat.step(dt, this.tmp, this.viewDir, this.right, firing);
     if (this.pendingDamage > 0) {
       const amount = this.pendingDamage;
       this.pendingDamage = 0;
@@ -1253,7 +1285,7 @@ export class Game {
       this.weapon.muzzleFlash,
       this.weapon.reloading ? this.weapon.reloadProgress : 0,
     );
-    if (!duel) {
+    if (!duel && !this.practice) {
       const trafficHit = this.vehicles.find((c) => Math.abs(c.speed) > 4 && c.hitWait <= 0 &&
         distance(c, this.player) <= 4.2 && c.colliders.some((collider) => m.touchesSide(collider)));
       if (trafficHit) {
@@ -1262,7 +1294,7 @@ export class Game {
         this.damage(8);
       }
     }
-    this.aimTarget = this.aimedGrapple();
+    this.aimTarget = duel?.heist?.towing ? null : this.aimedGrapple();
     this.drawCable();
     this.drawSurfaceIndicator();
     if (!duel && cur.y < -25) m.reset(this.SPAWN);
@@ -1276,21 +1308,30 @@ export class Game {
     return this.movement.surfaceTarget(this.tmp, this.viewDir, this.chest);
   }
   drawCable() {
-    const { rope, hook } = this.footPlayer;
+    const { current, rope, hook } = this.footPlayer;
     const sound = rope ? 'grapple-catch' : hook ? 'grapple-fire' : '';
     if (sound && sound !== this.grappleSound) this.sound.fx(sound);
     this.grappleSound = sound;
     this.cable.visible = Boolean(rope || hook);
     if (!this.cable.visible) return;
-    this.tmp.copy(this.footPlayer.current);
+    this.tmp.copy(current);
     this.tmp.y += this.eyeHeight;
-    this.tmp.addScaledVector(this.right, -0.29).addScaledVector(this.viewDir, 0.32);
-    this.tmp.y -= 0.22;
     const anchor = rope
       ? rope.anchor.position
       : this.tip.lerpVectors(hook.origin, hook.anchor.position, hook.progress);
-    const distance = this.tmp.distanceTo(anchor);
-    const sag = rope ? Math.min(8, Math.sqrt(Math.max(0, rope.length ** 2 - distance ** 2)) * 0.45) : 0;
+    let sag = 0;
+    if (rope) {
+      const facing = this.target.subVectors(anchor, this.tmp).normalize().dot(this.viewDir);
+      this.chest.copy(current).y += ROPE_HEIGHT;
+      const distance = this.chest.distanceTo(anchor);
+      // Measure slack at the physics attachment, not at the first-person launcher.
+      const slack = Math.max(0, rope.length - distance - 0.06);
+      const offAxis = 1 - THREE.MathUtils.smoothstep(facing, 0.9, 0.98);
+      const untensioned = 1 - THREE.MathUtils.smoothstep(rope.tension, 0, 0.015);
+      sag = Math.min(8, Math.sqrt(slack * (rope.length + distance)) * 0.45) * offAxis * untensioned;
+    }
+    this.tmp.addScaledVector(this.right, -0.29).addScaledVector(this.viewDir, 0.32);
+    this.tmp.y -= 0.22;
     this.cable.updatePoints((fraction) => {
       this.target.lerpVectors(this.tmp, anchor, fraction);
       this.target.y -= 4 * sag * fraction * (1 - fraction);
@@ -1691,12 +1732,13 @@ export class Game {
     return keys.some((k) => this.keys.has(k));
   }
   action(code) {
-    if (this.mission?.flying) return;
+    if (this.mission?.flying || this.duel?.heist?.towing || this.duel?.heist?.finished) return;
     if (code === 'KeyF' && !this.car && !this.duel?.seated && this.skytrain.atDoor(this.footPlayer.current)) {
       if (this.duel && !this.duel.host) this.peerAction('train');
       else this.skytrain.interact(this.footPlayer, this.defenseBoundary);
       return;
     }
+    if (this.practice && !['Space', 'KeyX'].includes(code)) return;
     if (this.duel) {
       if (this.duel.campaign && code === 'KeyF') {
         if (this.duel.host) this.interact();
@@ -1772,6 +1814,12 @@ export class Game {
     }
     if (this.paused) {
       this.sound.update(0, false, false, true, 0, this.time);
+      return;
+    }
+    if (this.practice) {
+      this.footPhysics(dt);
+      this.updateCamera(dt);
+      this.practice.update(dt);
       return;
     }
     if (this.outbreak?.flying) {

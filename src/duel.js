@@ -3,10 +3,10 @@ import { createMovement, ROPE_HEIGHT, STEP } from './physics.js';
 import { canReload, reloadAmount, FIRE_INTERVAL, MAGAZINE_SIZE, PERSON_DAMAGE, RELOAD_TIME, SHOT_RANGE, STARTING_ROUNDS } from './combat.js';
 import { characterHit, createHealthBar, drawHealthBar } from './targets.js';
 import { MATCH_SIZE, TEAM_SPAWNS, teamForSlot } from './teams.js';
-import { createHeist, validHeistState } from './heist.js';
+import { createHeist, HEIST_COOLDOWN, validHeistState } from './heist.js';
 import { grappleCable } from './grapple.js';
 import { Outbreak, outbreakHit, OUTBREAK_START, validOutbreakState } from './outbreak.js';
-import { grenadeForce, GRENADE_RADIUS, grenadeVolley } from './grenades.js';
+import { grenadeForce, GRENADE_COOLDOWN, GRENADE_RADIUS, grenadeVolley } from './grenades.js';
 
 const DAMAGE = { head: 5, body: 3, legs: 1 };
 const MEDKIT_LIMIT = 24;
@@ -125,15 +125,12 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   const local = players[slot];
 
   function startHeist() {
-    heist = createHeist({ host, scene, world, city, spawn, players, slot, onNotice, shotObjects: movement.surfaces.shotObjects,
+    heist = createHeist({ host, scene, world, city, spawn, players, slot, onNotice, skytrain: game.skytrain, shotObjects: movement.surfaces.shotObjects,
       onScore(player) {
         player.points++;
         return ++score[player.id % 2];
       },
-      onDamage(player, amount) {
-        damage(player, amount);
-        if (player.id === slot) onHurt();
-      },
+      onDamage: hurtPlayer,
       onBlast(position) {
         const packet = { type: 'blast', position: position.toArray() };
         drawBlast(packet);
@@ -145,10 +142,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   function startCampaign(debug) {
     grenades = grenadeVolley(world, scene, MATCH_SIZE);
     campaign = new Outbreak(game, 0, false, {
-      remote: !host, debug,
+      remote: !host, debug, slot,
       targets: () => seated || campaign?.flying ? [] : players.filter(Boolean).map((player) => ({
-        id: player.life, pos: player.motion.current, motion: player.motion,
-        damage: (amount) => hurtCoopPlayer(player, amount),
+        id: player.life, slot: player.id, pos: player.motion.current, motion: player.motion,
+        damage: (amount) => hurtPlayer(player, amount),
       })),
       setBounds: (bounds) => { if (host) for (const player of players) player?.motion.setBounds(bounds); },
       heal: () => { for (const player of players) if (player) player.health = 100; },
@@ -166,7 +163,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       mesh.castShadow = true;
       model.add(mesh);
     }
-    const bar = createHealthBar(id % 2 !== slot % 2);
+    const bar = createHealthBar(!outbreakRoom && id % 2 !== slot % 2);
     const cable = grappleCable(1, 0xffc787);
     scene.add(model, bar, cable);
     const view = { model, bar, cable, spawn: -1 };
@@ -218,10 +215,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     } else if (campaign) game.showExplosion(new THREE.Vector3().fromArray(packet.position), GRENADE_RADIUS);
   }
 
-  function hurtCoopPlayer(player, amount) {
+  function hurtPlayer(player, amount) {
     if (player.protection > 0) return;
     if (player.id === slot) onHurt();
-    else send({ type: 'outbreak-hurt', slot: player.id });
+    else send({ type: 'hurt', slot: player.id });
     damage(player, amount);
   }
 
@@ -233,13 +230,14 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       if (!force) continue;
       game.stepPerson(enemy, blastDirection.x * force * 4, blastDirection.z * force * 4);
       campaign.hit(enemy, Math.ceil(78 * force));
+      if (!enemy.hp && players[owner]) players[owner].points++;
     }
     const thrower = players[owner];
     if (thrower && !seated) {
       const force = grenadeForce(world, position, thrower.motion.current, blastDirection);
       if (force) {
         thrower.motion.push(blastDirection.multiplyScalar(force * 17));
-        hurtCoopPlayer(thrower, Math.ceil(48 * force));
+        hurtPlayer(thrower, Math.ceil(48 * force));
       }
     }
     const packet = { type: 'blast', position: position.toArray() };
@@ -251,7 +249,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     origin.copy(shooter.motion.current).y += shooter.eye;
     const others = players.filter((player) => player && player !== shooter);
     const impact = shooter.motion.shotHit(origin, direction, SHOT_RANGE,
-      (collider) => !others.some(({ motion }) => motion.ownsCollider(collider)));
+      (collider) => !collider.parent()?.userData?.trainCar && !others.some(({ motion }) => motion.ownsCollider(collider)));
     const colliderDistance = impact?.timeOfImpact ?? SHOT_RANGE;
     const surface = game.impacts.trace(origin, direction, Math.min(SHOT_RANGE, colliderDistance + 0.65));
     let range = Math.min(colliderDistance, surface?.distance ?? SHOT_RANGE);
@@ -279,6 +277,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
         infected = enemy;
       }
       if (infected) infectedHit = campaign.hit(infected, zone === 'neck' ? 150 : PERSON_DAMAGE[zone], zone, shooter.motion);
+      if (infectedHit && !infected.hp) shooter.points++;
     }
     const scenery = !victim && !infected && surface ? { from: origin.toArray(), point: surface.point.toArray(),
       effect: game.impacts.hit(surface) } : undefined;
@@ -302,6 +301,11 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   function respawn(player, drop = false) {
     const { motion } = player;
     heist?.dropCash(player);
+    if (heist) {
+      player.grenadeCooldown = 0;
+      player.towDelay = 0;
+      player.towPress = false;
+    }
     if (drop && !campaign) {
       if (kitViews.size >= MEDKIT_LIMIT) removeKit(kitViews.keys().next().value);
       const kit = addKit(++nextKit);
@@ -387,7 +391,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
   }
 
   function reload(player) {
-    if (canReload(player.ammo, player.reserve) && player.reload === 0) player.reload = RELOAD_TIME;
+    if (!player.towPress && canReload(player.ammo, player.reserve) && player.reload === 0) player.reload = RELOAD_TIME;
   }
 
   function updateWeapon(player, firing) {
@@ -437,17 +441,24 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     local.yaw = yaw;
     local.eye = eyeHeight;
     local.input = input;
+    local.primary = input.primary;
     updateSeats();
-    if (heist) input.reel = input.interact && !heist.context(local);
-    if (!seated) local.motion.prepareStep(input);
     for (const player of players) {
       if (!player || player === local) continue;
       player.age += STEP;
       if (player.age > 0.6) {
         const remote = player.input;
         remote.move.set(0, 0, 0);
-        remote.slide = remote.sprint = remote.reel = remote.feed = remote.interact = player.firing = false;
+        remote.slide = remote.sprint = remote.reel = remote.feed = remote.interact = player.firing = player.primary = false;
         player.motion.release();
+      }
+    }
+    heist?.prepare();
+    for (const player of players) {
+      if (!player) continue;
+      if (player.towPress) {
+        player.motion.prepareStep({ move: player.input.move, view: player.input.view, sprint: player.input.sprint, slide: false });
+        continue;
       }
       if (heist) player.input.reel = player.input.interact && !heist.context(player);
       if (!seated) player.motion.prepareStep(player.input);
@@ -457,18 +468,14 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       if (!player || seated) continue;
       player.motion.finishStep();
       player.protection -= STEP;
-      game.skytrain.checkPlayer(player.motion, game.defenseBoundary, (amount) => {
-        if (player.protection > 0) return;
-        if (campaign) hurtCoopPlayer(player, amount);
-        else damage(player, amount);
-      });
+      game.skytrain.checkPlayer(player.motion, game.defenseBoundary, (amount) => hurtPlayer(player, amount));
       if (player.motion.current.y < spawn.y - 18) respawn(player);
       if (player !== local) player.eye = THREE.MathUtils.damp(player.eye, player.motion.crouched ? 0.40 : 0.69, 14, STEP);
     }
     for (const player of players) {
-      if (!player || heist?.finished || seated) continue;
+      if (!player || heist?.finished || seated || player.towPress) continue;
       if (player === local) {
-        if (updateWeapon(player, firing)) fire(player, input.view, right);
+        if (updateWeapon(player, firing || player.tap)) fire(player, input.view, right);
       } else if (updateWeapon(player, player.firing || player.tap)) {
         fire(player, player.input.view, player.right);
       }
@@ -515,8 +522,9 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       input.move.set(Math.sin(yaw) * forward, 0, -Math.cos(yaw) * forward).addScaledVector(right, strafe).normalize();
       for (const key of ['slide', 'sprint', 'reel', 'feed', 'interact']) input[key] = packet[key] === true;
       player.firing = packet.firing === true;
+      player.primary = packet.primary === true;
       if (packet.hookHeld !== true) motion.release();
-    } else if (seated) return;
+    } else if (seated || player.towPress || heist?.finished) return;
     else if (packet.action === 'train') game.skytrain.interact(motion, game.defenseBoundary);
     else if (packet.action === 'supply' && campaign && !game.car && !campaign.flying) game.combat.openNearbySupply(motion.current);
     else if (packet.action === 'hook') {
@@ -549,7 +557,8 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       game.impacts.sync(packet.state);
       return;
     }
-    if (packet?.type === 'outbreak-hurt' && packet.slot === slot && campaign) {
+    if (packet?.type === 'hurt' && packet.slot === slot && (campaign || heist)) {
+      hurtFlash = 0.24;
       onHurt();
       return;
     }
@@ -590,7 +599,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       const { health, points, ammo, reload, yaw, spawn } = state;
       Object.assign(player, { health, points, ammo, reload, yaw, spawn });
       if (state.reserve !== undefined) player.reserve = state.reserve;
-      player.grenadeCooldown = validNumber(state.grenadeCooldown, 0, 6) ? state.grenadeCooldown : 0;
+      player.grenadeCooldown = validNumber(state.grenadeCooldown, 0, packet.heist ? HEIST_COOLDOWN : GRENADE_COOLDOWN) ? state.grenadeCooldown : 0;
     });
     if (packet.heist) {
       if (!heist) startHeist();
@@ -659,6 +668,12 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
 
   return {
     host, receive, hostStep, draw, send,
+    aim(view, eye) {
+      if (!host) {
+        local.input = { view };
+        local.eye = eye;
+      }
+    },
     localStart: starts[slot], yaw: TEAM_SPAWNS[slot].yaw, team: teamForSlot(slot),
     addPlayer(id) {
       if (!host || !validSlot(id) || players[id]) return;
@@ -686,6 +701,10 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     get player() { return local.motion; },
     get health() { return local.health; },
     get points() { return local.points; },
+    get results() {
+      return players.filter(Boolean).map(({ id, points }) => ({ id, points, mine: id === slot,
+        team: campaign ? 'Survivor' : teamForSlot(id) }));
+    },
     get heist() { return heist; },
     get campaign() { return campaign; },
     get seated() { return seated; },
