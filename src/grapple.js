@@ -33,6 +33,17 @@ export function createGrappleSurfaces(city) {
   const moving = new Set();
   const shotObjects = new Set();
   const direction = new THREE.Vector3();
+  const instanceMatrix = new THREE.Matrix4();
+  const normalMatrix = new THREE.Matrix3();
+  function toWorldNormal(hit, normal) {
+    const { object, instanceId } = hit;
+    let matrix = object.matrixWorld;
+    if (instanceId !== undefined) {
+      object.getMatrixAt(instanceId, instanceMatrix);
+      matrix = instanceMatrix.premultiply(matrix);
+    }
+    return normal.applyNormalMatrix(normalMatrix.getNormalMatrix(matrix));
+  }
   const eligible = (mesh) => mesh.isMesh && mesh.material.visible && mesh.material.depthWrite &&
     mesh.material.opacity > 0 && mesh.parent?.name !== 'ground';
   const shootable = (mesh) => mesh.isMesh && mesh.visible && mesh.material.visible && mesh.material.opacity > 0 &&
@@ -42,7 +53,10 @@ export function createGrappleSurfaces(city) {
     root.updateMatrixWorld();
     root.traverseVisible((mesh) => {
       if (!eligible(mesh) && !shootable(mesh)) return;
-      if (mesh.geometry.attributes.position.count > 500) {
+      if (mesh.isInstancedMesh) {
+        // Keep Three.js's raycast so it tests each instance's transform.
+        mesh.geometry.computeBoundingBox();
+      } else if (mesh.geometry.attributes.position.count > 500) {
         mesh.geometry.boundsTree = new MeshBVH(mesh.geometry);
         mesh.raycast = acceleratedRaycast;
       }
@@ -86,7 +100,7 @@ export function createGrappleSurfaces(city) {
       const { hit, root } = cast(origin, aim, range, true);
       if (!hit?.face) return null;
       hit.root = root;
-      hit.worldNormal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+      hit.worldNormal = toWorldNormal(hit, hit.face.normal.clone());
       if (hit.worldNormal.dot(aim) > 0) hit.worldNormal.negate();
       return hit;
     },
@@ -95,7 +109,7 @@ export function createGrappleSurfaces(city) {
       if (!hit || !hit.face || hit.distance <= 0) return null;
       const mesh = hit.object;
       const localNormal = hit.face.normal.clone();
-      const surfaceNormal = localNormal.clone().transformDirection(mesh.matrixWorld);
+      const surfaceNormal = toWorldNormal(hit, localNormal.clone());
       const position = hit.point.clone().addScaledVector(surfaceNormal, 0.035);
       if (!dynamic) return { position, surfaceNormal };
       const localPoint = mesh.worldToLocal(hit.point.clone());
@@ -111,7 +125,7 @@ export function createGrappleSurfaces(city) {
           }
           if (!root?.visible || !root.parent) return false;
           mesh.updateWorldMatrix(true, false);
-          surfaceNormal.copy(localNormal).transformDirection(mesh.matrixWorld);
+          toWorldNormal(hit, surfaceNormal.copy(localNormal));
           position.copy(localPoint).applyMatrix4(mesh.matrixWorld).addScaledVector(surfaceNormal, 0.035);
           return true;
         },

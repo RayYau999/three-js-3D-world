@@ -79,6 +79,11 @@ export function roadRoute(from, to) {
 function facadePoint(f, u, y, out = 0) {
   return [f.x + f.nz * u + f.nx * out, y, f.z - f.nx * u + f.nz * out];
 }
+function facadePose(f, u, y, out = 0) {
+  const [x, , z] = facadePoint(f, u, y, out);
+  return { x, y, z, yaw: Math.atan2(f.nx, f.nz) };
+}
+const HERO_BLADES = { hotel: 'hotel_blade', diner: 'diner_blade', roxy: 'roxy_marquee' };
 function panel(b, f, u, y, out, w, h, color, mat, uv) {
   b.quad(
     facadePoint(f, u - w / 2, y - h / 2, out),
@@ -152,10 +157,34 @@ function blade(b, art, f, key, u, y, h, w, col) {
   trim(b, f, u, y, 1.53 + w / 2, 0.27, h - 0.15, 0.05, key === 'hotel' ? '#9df9dc' : '#ffb297', luminous);
 }
 
-function waterTower(b, x, y, z, r = 1.5) {
+function roofBox(b, city, x, y, z, w, h, d, color) {
+  b.box(x, y, z, w, h, d, color);
+  city.propColliders.push({ position: [x, y, z], w, h, d });
+}
+
+function waterTower(b, city, x, y, z, r) {
+  const tube = (from, to, bottom, top, sides, color) => {
+    b.tube(from, to, bottom, top, sides, color);
+    const start = new THREE.Vector3().fromArray(from), end = new THREE.Vector3().fromArray(to);
+    const axis = end.clone().sub(start).normalize();
+    const sideways = new THREE.Vector3(Math.abs(axis.y) > 0.9 ? 1 : 0, Math.abs(axis.y) > 0.9 ? 0 : 1, 0)
+      .cross(axis).normalize();
+    const other = axis.clone().cross(sideways);
+    const center = start.clone().lerp(end, 0.5);
+    const vertices = [];
+    for (const [point, radius] of [[start, bottom], [end, top]]) {
+      for (let i = 0; i < sides; i++) {
+        const angle = i * Math.PI * 2 / sides;
+        const vertex = point.clone().sub(center)
+          .addScaledVector(sideways, radius * Math.cos(angle)).addScaledVector(other, radius * Math.sin(angle));
+        vertices.push(vertex.x, vertex.y, vertex.z);
+      }
+    }
+    city.propColliders.push({ position: center.toArray(), vertices: new Float32Array(vertices) });
+  };
   for (const dx of [-0.65, 0.65])
     for (const dz of [-0.65, 0.65])
-      b.tube(
+      tube(
         [x + dx * r * 1.2, y, z + dz * r * 1.2],
         [x + dx * r, y + 2.6, z + dz * r],
         0.077,
@@ -163,7 +192,7 @@ function waterTower(b, x, y, z, r = 1.5) {
         4,
         '#424347',
       );
-  b.tube(
+  tube(
     [x - r * 0.76, y + 0.25, z - r * 0.76],
     [x + r * 0.65, y + 2.45, z - r * 0.65],
     0.055,
@@ -171,10 +200,10 @@ function waterTower(b, x, y, z, r = 1.5) {
     4,
     '#515057',
   );
-  b.tube([x, y + 2.3, z], [x, y + 5.25, z], r, r, 12, '#705a50');
+  tube([x, y + 2.3, z], [x, y + 5.25, z], r, r, 12, '#705a50');
   for (const a of [2.4, 3.15, 4.0, 5.1])
     b.tube([x, y + a, z], [x, y + a + 0.1, z], r + 0.045, r + 0.045, 12, '#44444a');
-  b.tube([x, y + 5.25, z], [x, y + 6.05, z], r + 0.22, 0.15, 12, '#49505b');
+  tube([x, y + 5.25, z], [x, y + 6.05, z], r + 0.22, 0.15, 12, '#49505b');
 }
 function escape(b, city, f, u, h) {
   const yaw = Math.atan2(f.nx, f.nz);
@@ -494,7 +523,7 @@ function streetFurniture(b, city, f, w, rng) {
   }
 }
 
-function building(b, art, city, x, z, w, d, h, style, faces, store, rng, features = {}) {
+function building(b, art, city, x, z, w, d, h, style, faces, store, rng, features = {}, assets = null) {
   const base = 4.34,
     top = base + h * 3.04,
     mat = art.facades[style];
@@ -528,10 +557,15 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
       for (let j = 3; j < h; j += 3) b.box(x, base + j * 3.04, z, w + 0.17, 0.16, d + 0.17, '#5b6876');
     }
   }
-  if (h >= 3 && rng() < 0.56) waterTower(b, x - w * 0.2, top + 0.36, z - d * 0.14, 1.22 + rng() * 0.69);
-  b.box(x + w * 0.16, top + 0.94, z + d * 0.19, 2.95, 1.12, 2.1, '#646771');
+  let tower = false;
+  if (h >= 3) {
+    tower = rng() < 0.56;
+    if (tower) waterTower(b, city, x - w * 0.2, top + 0.36, z - d * 0.14, 1.22 + rng() * 0.69);
+  }
+  city.roofs.push({ x, z, w, d, top, h, front: walls[faces[0]], tower });
+  roofBox(b, city, x + w * 0.16, top + 0.94, z + d * 0.19, 2.95, 1.12, 2.1, '#646771');
   for (let j = 0; j < 5; j++)
-    b.box(x + w * 0.16 - 1 + j * 0.5, top + 1.55, z + d * 0.19, 0.15, 0.13, 1.9, '#92908f');
+    roofBox(b, city, x + w * 0.16 - 1 + j * 0.5, top + 1.55, z + d * 0.19, 0.15, 0.13, 1.9, '#92908f');
   for (let k = 0; k < faces.length; k++) {
     const face = walls[faces[k]],
       w = face.length;
@@ -551,16 +585,31 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
         );
       if (style === 1) trim(b, face, 0, base + 3.06, 0.08, w, 0.17, 0.22, ledge);
     }
-    shop(
-      b,
-      art,
-      face,
-      w - 0.22,
-      k ? (store + 3) % stores.length : store,
-      features.cinema ? false : rng() < 0.53,
-    );
+    const heroGarage = k === 0 && features.garage && assets?.has('garage_bay');
+    if (!heroGarage)
+      shop(
+        b,
+        art,
+        face,
+        w - 0.22,
+        k ? (store + 3) % stores.length : store,
+        features.cinema ? false : rng() < 0.53,
+      );
     if (k === 0) {
-      if (features.blade)
+      const bladeKey = features.blade && HERO_BLADES[features.blade],
+        heroBlade = !!(bladeKey && assets?.has(bladeKey));
+      if (heroBlade) {
+        city.heroes.push({
+          type: features.blade,
+          ...facadePose(
+            face,
+            features.blade === 'roxy' ? 0 : w * 0.24,
+            features.blade === 'hotel' ? 6.05 : features.blade === 'roxy' ? 4.55 : 4.85,
+            features.blade === 'roxy' ? 0.02 : 0.04,
+          ),
+        });
+      }
+      if (features.blade && !heroBlade)
         blade(
           b,
           art,
@@ -577,19 +626,21 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
           tint = features.blade === 'hotel' ? '#7cc5b9' : '#e4a77d';
         b.floor(p[0], 0.025, p[2], 8.3, 9.7, tint, art.pool);
         b.floor(p[0], 0.032, p[2] + 2.0, 2.9, 10, tint, art.reflections);
-        const stand = facadePoint(face, -w * 0.31, 0, 1.64),
-          sf = { x: stand[0], z: stand[2], nx: 0, nz: 1 };
-        b.box(sf.x, 0.81, sf.z, 0.78, 1.14, 0.16, '#7c6756');
-        sign(b, art, sf, 'poster1', 0, 0.82, 0.086, 0.68, 1.02);
-        for (const s of [-1, 1]) {
-          b.tube(
-            [sf.x + s * 0.35, 0.14, sf.z - 0.34],
-            [sf.x + s * 0.35, 1.39, sf.z],
-            0.045,
-            0.04,
-            4,
-            '#7e6a56',
-          );
+        if (!heroBlade) {
+          const stand = facadePoint(face, -w * 0.31, 0, 1.64),
+            sf = { x: stand[0], z: stand[2], nx: 0, nz: 1 };
+          b.box(sf.x, 0.81, sf.z, 0.78, 1.14, 0.16, '#7c6756');
+          sign(b, art, sf, 'poster1', 0, 0.82, 0.086, 0.68, 1.02);
+          for (const s of [-1, 1]) {
+            b.tube(
+              [sf.x + s * 0.35, 0.14, sf.z - 0.34],
+              [sf.x + s * 0.35, 1.39, sf.z],
+              0.045,
+              0.04,
+              4,
+              '#7e6a56',
+            );
+          }
         }
       }
       if (features.cinema) {
@@ -610,11 +661,20 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
           );
       }
       if (features.garage) {
-        trim(b, face, 0, 1.77, 0.29, 6.1, 3.2, 0.35, '#454e56');
-        sign(b, art, face, 'works', 0, 1.76, 0.483, 5.75, 2.95);
-        for (const s of [-1, 1]) {
-          trim(b, face, s * 3.18, 0.71, 0.55, 0.18, 1.1, 0.18, '#bca075');
-          trim(b, face, s * 3.18, 0.83, 0.55, 0.19, 0.15, 0.19, '#55565a');
+        if (heroGarage) {
+          city.heroes.push({ type: 'garage', ...facadePose(face, 2.45, 0.13, 0.0) });
+          // The station pier obscures the main sign from the intersection.
+          const corner = walls[0], nearCorner = -corner.length / 2 + 2.1;
+          trim(b, corner, nearCorner, 4.24, 0.22, 3.65, 0.76, 0.17, '#2c4652');
+          sign(b, art, corner, 'works', nearCorner, 4.24, 0.31, 3.55, 0.72);
+          city.propColliders.push({ position: facadePoint(corner, nearCorner, 4.24, 0.15), w: 3.65, h: 0.76, d: 0.32 });
+        } else {
+          trim(b, face, 0, 1.77, 0.29, 6.1, 3.2, 0.35, '#454e56');
+          sign(b, art, face, 'works', 0, 1.76, 0.483, 5.75, 2.95);
+          for (const s of [-1, 1]) {
+            trim(b, face, s * 3.18, 0.71, 0.55, 0.18, 1.1, 0.18, '#bca075');
+            trim(b, face, s * 3.18, 0.83, 0.55, 0.19, 0.15, 0.19, '#55565a');
+          }
         }
       }
       if (h >= 3 && (features.blade || rng() < 0.35)) escape(b, city, face, -w * 0.23, Math.min(top, 23));
@@ -623,8 +683,8 @@ function building(b, art, city, x, z, w, d, h, style, faces, store, rng, feature
   }
   if (features.board) {
     const y = top + 3.1;
-    for (const dx of [-4, 4]) b.box(x + dx, top + 1.6, z, 0.19, 3.2, 0.19, '#4a4b51');
-    b.box(x, y, z, 11.3, 4.9, 0.27, '#49474c');
+    for (const dx of [-4, 4]) roofBox(b, city, x + dx, top + 1.6, z, 0.19, 3.2, 0.19, '#4a4b51');
+    roofBox(b, city, x, y, z, 11.3, 4.9, 0.27, '#49474c');
     sign(b, art, { x, z, nx: 0, nz: 1 }, 'billboard', 0, y, 0.15, 11.14, 4.74);
   }
 }
@@ -814,19 +874,23 @@ function byStairs(x, z) {
   });
 }
 
-export function createCity(scene, art) {
+export function createCity(scene, art, assets = null) {
   const rng = random(8051),
-    city = { blocks: [], parks: [], balconies: [], hydrants: [], fixtures: new THREE.Group(), buckets: new Map(), grappleSurfaces: [] };
+    city = { blocks: [], parks: [], balconies: [], propColliders: [], hydrants: [], fixtures: new THREE.Group(), buckets: new Map(), grappleSurfaces: [], heroes: [], roofs: [] };
   city.grappleSurfaces.push(city.fixtures);
   scene.add(city.fixtures);
   const posts = new Map();
   const cellKey = (x, z) => `${Math.floor(x / STEP)},${Math.floor(z / STEP)}`;
-  city.addBlock = (x, z, w, d, h) => {
+  const addObstacle = (x, z, w, d, h) => {
     const rect = { x, z, w, d, h, x0: x - w / 2, x1: x + w / 2, z0: z - d / 2, z1: z + d / 2 };
-    city.blocks.push(rect);
     const key = cellKey(x, z);
     if (!city.buckets.has(key)) city.buckets.set(key, []);
     city.buckets.get(key).push(rect);
+    return rect;
+  };
+  city.addObstacle = (x, z, w, d) => addObstacle(x, z, w, d, 0);
+  city.addBlock = (x, z, w, d, h) => {
+    city.blocks.push(addObstacle(x, z, w, d, h));
   };
   city.addPost = (x, z, radius) => {
     const key = cellKey(x, z);
@@ -936,6 +1000,7 @@ export function createCity(scene, art) {
               store,
               rng,
               features,
+              assets,
             );
           }
       }

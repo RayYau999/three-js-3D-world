@@ -139,8 +139,12 @@ export class Game {
       );
       climbableWalls.add(collider.handle);
     }
-    for (const { position, w, d, h, rotation, roofPane } of [...city.railway.boxes, ...city.balconies]) {
-      const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(...position).setRotation(rotation).setFriction(0));
+    for (const { position, w, d, h, rotation, vertices, roofPane } of [...city.railway.boxes, ...city.balconies, ...city.propColliders]) {
+      const desc = vertices ? RAPIER.ColliderDesc.convexHull(vertices) : RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2);
+      if (!desc) continue;
+      desc.setTranslation(...position).setFriction(0);
+      if (rotation) desc.setRotation(rotation);
+      const collider = world.createCollider(desc);
       if (roofPane !== undefined) city.railway.roofPanes[roofPane].collider = collider;
     }
     const edge = EDGE + ROAD + 1.6;

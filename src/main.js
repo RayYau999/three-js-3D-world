@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { addSky, makeArt } from './art.js';
 import { createCity } from './city.js';
+import { loadPortAssets, placePortAssets } from './port-assets.js';
 import { modelFactory } from './models.js';
 import { Game } from './game.js';
 import { HUD } from './hud.js';
@@ -193,8 +194,10 @@ async function start() {
     camera = new THREE.PerspectiveCamera(55, 1, 0.09, 1200),
     positionSun = addSky(scene);
   const art = makeArt(renderer, scene),
-    city = createCity(scene, art),
-    game = new Game(scene, camera, art, city, modelFactory(art), new Sound());
+    portAssets = await loadPortAssets(),
+    city = createCity(scene, art, portAssets);
+  placePortAssets(scene, city, portAssets);
+  const game = new Game(scene, camera, art, city, modelFactory(art), new Sound());
   const hud = new HUD(game);
   window.__afterdark = game;
   controls(game, hud);
