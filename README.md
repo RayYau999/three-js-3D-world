@@ -79,7 +79,7 @@ Three green beams mark the unopened crates without revealing which one holds the
 
 The three courses rotate through **Old Quarter**, **Civic Center** and **Ironworks**. Try Marlow Avenue or the station rooftops, Belford Street or the elevated station approach, and Foundry Street or the train. Each round the host rolls a **25% chance** to put the ATM on a moving train roof instead. The ATM is revealed only when the cash is found.
 
-Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Everyone sees the countdown. Releasing **E** or moving out of range resets it. The first team to bank **three deposits** wins. Aim at the ATM and **hold left mouse** to tow it, including off a train. Only one player can tow at a time. Walk, sprint or look around while towing; release to use other actions. Tap to shoot instead. Shots and grenades can knock the ATM loose, but cannot destroy it.
+Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Everyone sees the countdown. Releasing **E** or moving out of range resets it. The first team to bank **three deposits** wins. Aim at the ATM and **hold right mouse** to tow it, including off a train. Only one player can tow at a time. Walk, sprint or look around while towing; release to use other actions. Left mouse still shoots. Shots and grenades can knock the ATM loose, but cannot destroy it.
 
 Press **G** to throw your grenade. Cash Heist replenishes it after **20 seconds** or immediately on respawn. A defeated player drops the cash and respawns on a clear street within **200 metres** of the death location. Anyone can pick up dropped cash with **E**.
 

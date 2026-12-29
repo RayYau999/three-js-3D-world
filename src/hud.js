@@ -613,7 +613,7 @@ export class HUD {
       if (g.playMode === 'zombie-multiplayer') get('lobby-slot').insertAdjacentHTML('afterbegin',
         '<p class="help-note">Everyone starts on foot and plays on the same team. Clear each defense to unlock the convoy, then have the host press F to board together.</p>');
       if (g.playMode === 'pvp') get('lobby-slot').insertAdjacentHTML('afterbegin',
-        '<p class="help-note">Hold LMB on the ATM to tow it. Release to fight or bank. The ATM can appear on a moving train. First team to three deposits wins.</p>');
+        '<p class="help-note">Hold RMB on the ATM to tow it. Release to fight or bank. The ATM can appear on a moving train. First team to three deposits wins.</p>');
       if (g.practice) get('lobby-slot').innerHTML = `<p class="help-note">Follow the teal rings: grapple to a fire escape, swing to Old Quarter station, ride one stop, then grapple onto the train roof. Aim for 60 seconds.</p>
         <button class="primary-row" data-action="close">${icon('play', 17)} Enter Grapple Run ${icon('arrow', 18)}</button>`;
       if (g.outbreak) get('lobby-slot').innerHTML = `<p class="help-note">${g.outbreak.debug

@@ -1230,15 +1230,16 @@ export class Game {
     this.physicsInput.feed = this.down('KeyX');
 
     const firing = !this.paused && (this.firing || this.shotRequested);
-    this.physicsInput.primary = !this.paused && this.firing;
-    const hookHeld = !this.paused && !duel?.heist?.towing && this.hookHeld;
+    const hookHeld = !this.paused && this.hookHeld;
+    this.physicsInput.hookHeld = hookHeld;
+    this.physicsInput.hookRequested = hookHeld && this.hookRequested;
     if (duel && !duel.host) {
-      const { slide, sprint, reel, feed, interact, primary } = this.physicsInput;
+      const { slide, sprint, reel, feed, interact } = this.physicsInput;
       duel.aim(this.viewDir, this.eyeHeight);
-      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact, primary });
+      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact });
       if (hookHeld && this.hookRequested) this.peerAction('hook');
     } else {
-      if (hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
+      if (!duel && hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
       if (!hookHeld && (m.rope || m.hook)) m.release();
       this.physAcc = Math.min(this.physAcc + dt, 0.1);
       for (let steps = Math.floor(this.physAcc / PHYS_STEP); steps > 0; steps--) {

@@ -315,6 +315,7 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   grenadeViews.forEach((mesh) => { mesh.visible = false; });
   return {
     context, step, dropCash, respawnNear, shootAtm: bank.shoot, showBlast,
+    tryTow(player) { return winner === null && bank.tryTow(player); },
     prepare() { if (winner === null) bank.beforeStep(); },
     get towing() { return bank.operator === slot; },
     get trainId() { return bank.trainId; },
@@ -343,13 +344,13 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
       return carrier % 2 === slot % 2 ? 'Escort your cash carrier to the ATM' : 'Stop the opposing cash carrier';
     },
     get hint() {
-      if (bank.operator === slot) return 'Towing ATM · walk or sprint · release LMB to drop';
+      if (bank.operator === slot) return 'Towing ATM · walk or sprint · release RMB to drop';
       const player = players[slot];
       const action = context(player);
       if (action === 'deposit') return `Hold E to deposit · ${deposit.toFixed(1)} / ${DEPOSIT_TIME}s`;
       if (action === 'crate') return 'E · Open crate';
       if (action === 'pickup') return 'E · Pick up cash';
-      if (player?.input?.view && bank.operator === null && bank.inSight(player, player.input.view)) return 'Hold LMB · Tow ATM';
+      if (player?.input?.view && bank.operator === null && bank.inSight(player, player.input.view)) return 'Hold RMB · Tow ATM';
       return '';
     },
     snapshot() {

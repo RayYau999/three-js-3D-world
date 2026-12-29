@@ -7,7 +7,6 @@ import { PLATFORM } from './skyline.js';
 const ROOF_Y = PLATFORM + 2.87;
 const HALF = new THREE.Vector3(0.575, 0.975, 0.475);
 const TRAIN_CHANCE = 0.25;
-const HOLD_TIME = 0.16;
 
 // Only the host owns the rigid body and selects the operator. Clients render
 // the same attachment from their interpolated train and player positions.
@@ -48,7 +47,7 @@ export function createAtm({ scene, world, host, skytrain, players, slot, shotObj
   function reset(position) {
     start.copy(position);
     revealed = mesh.visible = cable.visible = false;
-    operator = null;
+    release(operator);
     trainId = null;
     mesh.position.copy(start);
     if (!host) return;
@@ -86,31 +85,13 @@ export function createAtm({ scene, world, host, skytrain, players, slot, shotObj
 
   function beforeStep() {
     if (trainId !== null && revealed) body.setNextKinematicTranslation(mountPosition());
-    if (operator !== null && (!players[operator]?.primary || !inSight(players[operator]))) operator = null;
-    for (const player of players) {
-      if (!player) continue;
-      if (!player.primary) {
-        if (player.towDelay > 0) player.tap = true;
-        player.towDelay = 0;
-        player.towPress = false;
-      } else if (!player.wasPrimary && operator === null && inSight(player, player.input.view)) {
-        // A short click still shoots the ATM. Holding the same press selects towing.
-        player.towPress = true;
-        player.towDelay = HOLD_TIME;
-      }
-      if (player.towDelay > 0 && (player.towDelay -= STEP) <= 0) {
-        if (operator === null && inSight(player, player.input.view)) {
-          operator = player.id;
-          player.motion.cancelActions();
-          player.reload = 0;
-          detach();
-        } else player.towPress = false;
-      }
-      player.wasPrimary = player.primary;
-      if (player.towPress) player.tap = player.interactTap = player.grenadeTap = false;
-    }
     if (operator === null) return;
     const player = players[operator];
+    if (!player?.hookHeld || !inSight(player)) {
+      release(operator);
+      return;
+    }
+    player.tap = player.interactTap = player.grenadeTap = false;
     const distance = direction.subVectors(player.motion.current, mesh.position).length();
     // Only pull the ATM. Its CCD-enabled collider handles walls and roof edges.
     if (distance > 0.01) {
@@ -121,16 +102,30 @@ export function createAtm({ scene, world, host, skytrain, players, slot, shotObj
     }
   }
 
+  function release(id) {
+    if (id === null || operator !== id) return;
+    if (players[id]) players[id].towPress = false;
+    operator = null;
+  }
+
   return {
-    mesh, reset, reveal, beforeStep, inSight,
+    mesh, reset, reveal, beforeStep, inSight, release,
     get operator() { return operator; },
     get trainId() { return revealed ? trainId : null; },
-    release(id) { if (operator === id) operator = null; },
+    tryTow(player) {
+      if (operator !== null || !player.hookHeld || !inSight(player, player.input.view)) return false;
+      operator = player.id;
+      player.towPress = true;
+      player.motion.cancelActions();
+      player.reload = 0;
+      detach();
+      return true;
+    },
     update() {
       if (!revealed) return;
       mesh.position.copy(body.translation());
       if (mesh.position.y < -4) {
-        operator = null;
+        release(operator);
         trainId = null;
         reveal();
       }

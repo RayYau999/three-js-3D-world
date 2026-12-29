@@ -303,7 +303,6 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     heist?.dropCash(player);
     if (heist) {
       player.grenadeCooldown = 0;
-      player.towDelay = 0;
       player.towPress = false;
     }
     if (drop && !campaign) {
@@ -441,7 +440,7 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     local.yaw = yaw;
     local.eye = eyeHeight;
     local.input = input;
-    local.primary = input.primary;
+    local.hookHeld = input.hookHeld;
     updateSeats();
     for (const player of players) {
       if (!player || player === local) continue;
@@ -449,9 +448,13 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       if (player.age > 0.6) {
         const remote = player.input;
         remote.move.set(0, 0, 0);
-        remote.slide = remote.sprint = remote.reel = remote.feed = remote.interact = player.firing = player.primary = false;
+        remote.slide = remote.sprint = remote.reel = remote.feed = remote.interact = player.firing = player.hookHeld = false;
         player.motion.release();
       }
+    }
+    if (input.hookRequested) {
+      input.hookRequested = false;
+      requestGrapple(local);
     }
     heist?.prepare();
     for (const player of players) {
@@ -505,6 +508,14 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
     }
   }
 
+  function requestGrapple(player) {
+    if (!player.hookHeld || player.towPress || seated || heist?.finished || heist?.tryTow(player)) return;
+    const { motion, input } = player;
+    origin.copy(motion.current).y += player.eye;
+    end.copy(motion.current).y += ROPE_HEIGHT;
+    motion.fireHook(motion.surfaceTarget(origin, input.view, end));
+  }
+
   function receiveInput(packet, id) {
     const player = players[id];
     if (!player || player === local || (packet?.type !== 'input' && packet?.type !== 'action') ||
@@ -522,16 +533,13 @@ export function createDuel({ role, slot, scene, world, city, movement, spawn, se
       input.move.set(Math.sin(yaw) * forward, 0, -Math.cos(yaw) * forward).addScaledVector(right, strafe).normalize();
       for (const key of ['slide', 'sprint', 'reel', 'feed', 'interact']) input[key] = packet[key] === true;
       player.firing = packet.firing === true;
-      player.primary = packet.primary === true;
-      if (packet.hookHeld !== true) motion.release();
+      player.hookHeld = packet.hookHeld === true;
+      if (!player.hookHeld) motion.release();
     } else if (seated || player.towPress || heist?.finished) return;
     else if (packet.action === 'train') game.skytrain.interact(motion, game.defenseBoundary);
     else if (packet.action === 'supply' && campaign && !game.car && !campaign.flying) game.combat.openNearbySupply(motion.current);
-    else if (packet.action === 'hook') {
-      origin.copy(motion.current).y += player.eye;
-      end.copy(motion.current).y += ROPE_HEIGHT;
-      motion.fireHook(motion.surfaceTarget(origin, input.view, end));
-    } else if (packet.action === 'jump') motion.queueJump();
+    else if (packet.action === 'hook') requestGrapple(player);
+    else if (packet.action === 'jump') motion.queueJump();
     else if (packet.action === 'slack') motion.slacken();
     else if (packet.action === 'shot') player.tap = true;
     else if (packet.action === 'reload') reload(player);
