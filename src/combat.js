@@ -56,10 +56,38 @@ export function createRifle() {
   flash.visible = false;
   rifle.add(flash);
 
+  const primary = new THREE.Group(), scope = new THREE.Group(), grapple = new THREE.Group(), launcher = new THREE.Group();
+  primary.add(...rifle.children);
+  rifle.add(primary, grapple, launcher);
+  primary.add(scope);
+  function barrel(parent, material, radius, length, y, z) {
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 16), material);
+    tube.rotation.x = Math.PI / 2;
+    tube.position.set(0, y, z);
+    parent.add(tube);
+  }
+  barrel(scope, frame, 0.074, 0.34, 0.14, -0.13);
+  barrel(scope, indicator, 0.052, 0.012, 0.14, 0.04);
+  barrel(scope, frame, 0.028, 0.48, 0.048, -0.77);
+  barrel(launcher, frame, 0.116, 0.85, 0, -0.26);
+  for (const z of [0.09, -0.54]) barrel(launcher, orange, 0.12, 0.054, 0, z);
+  box(launcher, casing, [0.07, 0.07, 0.1], [0, 0.13, -0.32]);
+  barrel(grapple, casing, 0.091, 0.36, 0, -0.09);
+  barrel(grapple, indicator, 0.096, 0.035, 0, -0.04);
+  for (const side of [-1, 1]) {
+    box(grapple, orange, [0.04, 0.055, 0.3], [side * 0.095, 0, -0.29]);
+    box(grapple, frame, [0.05, 0.055, 0.14], [side * 0.073, 0, -0.48]).rotation.y = side * 0.48;
+  }
+
   let stride = 0;
   return {
     scene, camera,
-    pose(dt, runSpeed, grounded, slide, kick, firing, reload = 0) {
+    pose(dt, runSpeed, grounded, slide, kick, firing, reload = 0, weapon = 1, sniper = false) {
+      primary.visible = weapon === 1;
+      scope.visible = sniper;
+      grapple.visible = weapon === 2;
+      launcher.visible = weapon === 3;
+      flash.position.z = sniper ? -1.02 : -0.59;
       stride += dt * Math.min(17, runSpeed * 1.3);
       const bob = grounded ? Math.min(0.023, runSpeed * 0.0025) : 0;
       const dip = reload > 0 ? Math.sin(reload * Math.PI) : 0;

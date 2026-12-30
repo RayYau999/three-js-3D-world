@@ -142,7 +142,10 @@ function controls(game, hud) {
   });
   window.addEventListener('mousedown', (e) => {
     if (game.paused || game.car !== null) return;
-    if (e.button === 0 && locked) game.firing = true;
+    if (e.button === 0 && locked) {
+      game.firing = true;
+      if (game.duel?.heist) game.shotRequested = true;
+    }
     if (e.button === 2) {
       game.hookHeld = true;
       game.hookRequested = true;
@@ -260,7 +263,7 @@ async function start() {
     hud.update(dt);
     positionSun(game.pos);
     renderer.render(scene, camera);
-    if (game.car === null && !game.paused && !game.mission?.flying && !game.duel?.seated) {
+    if (game.car === null && !game.paused && !game.mission?.flying && !game.duel?.seated && !game.duel?.dead && !game.scoped) {
       renderer.autoClear = false;
       renderer.clearDepth();
       renderer.render(game.rifle.scene, game.rifle.camera);

@@ -409,7 +409,7 @@ export class Game {
     this.grenadeCooldown = 0;
   }
   peerAction(action) {
-    this.duel.send({ type: 'action', action, yaw: this.camYaw, pitch: this.pitch });
+    this.duel.send({ type: 'action', action, yaw: this.camYaw, pitch: this.pitch, scoped: this.scoped });
   }
   get job() {
     return contracts[this.jobIndex];
@@ -1233,14 +1233,16 @@ export class Game {
     this.physicsInput.interact = this.physicsInput.reel && !this.paused;
     this.physicsInput.feed = this.down('KeyX');
 
-    const firing = !this.paused && (this.firing || this.shotRequested);
-    const hookHeld = !this.paused && this.hookHeld;
+    const active = !this.paused && !duel?.dead;
+    const firing = active && (this.firing || this.shotRequested);
+    const hookHeld = active && this.hookHeld && (!duel?.heist || duel.weapon === 2);
     this.physicsInput.hookHeld = hookHeld;
+    this.physicsInput.scoped = this.scoped;
     this.physicsInput.hookRequested = hookHeld && this.hookRequested;
     if (duel && !duel.host) {
       const { slide, sprint, reel, feed, interact } = this.physicsInput;
       duel.aim(this.viewDir, this.eyeHeight);
-      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact });
+      duel.send({ type: 'input', yaw, pitch: this.pitch, forward: forwardInput, strafe, slide, sprint, reel, feed, firing, hookHeld, interact, scoped: this.scoped });
       if (hookHeld && this.hookRequested) this.peerAction('hook');
     } else {
       if (!duel && hookHeld && this.hookRequested) m.fireHook(this.aimedGrapple());
@@ -1289,6 +1291,7 @@ export class Game {
       this.weapon.kick,
       this.weapon.muzzleFlash,
       this.weapon.reloading ? this.weapon.reloadProgress : 0,
+      duel?.weapon, duel?.sniper,
     );
     if (!duel && !this.practice) {
       const trafficHit = this.vehicles.find((c) => Math.abs(c.speed) > 4 && c.hitWait <= 0 &&
@@ -1299,7 +1302,7 @@ export class Game {
         this.damage(8);
       }
     }
-    this.aimTarget = duel?.heist?.towing ? null : this.aimedGrapple();
+    this.aimTarget = duel?.heist && (duel.heist.towing || duel.dead || duel.weapon !== 2 || !duel.charges) ? null : this.aimedGrapple();
     this.drawCable();
     this.drawSurfaceIndicator();
     if (!duel && cur.y < -25) m.reset(this.SPAWN);
@@ -1354,6 +1357,9 @@ export class Game {
     this.surfaceIndicator.quaternion.setFromUnitVectors(this.indicatorForward, surface.surfaceNormal);
     this.surfaceIndicator.material.color.setHex(grapple ? 0xffd18e : 0x64ffd9);
   }
+  get scoped() {
+    return Boolean(this.duel?.heist && this.duel.sniper && this.duel.weapon === 1 && this.hookHeld && !this.paused && !this.duel.dead);
+  }
   updateFootCamera(dt, snap = false) {
     const m = this.footPlayer;
     const cur = m.current;
@@ -1367,7 +1373,7 @@ export class Game {
     this.camera.position.set(cur.x, cur.y + this.eyeHeight, cur.z);
     this.camLook.copy(this.camera.position).add(this.viewDir);
     this.camera.lookAt(this.camLook);
-    const fov = damp(this.camera.fov, 69 + Math.min(speed * 0.32, 13), 5, dt);
+    const fov = damp(this.camera.fov, this.scoped ? 16 : 69 + Math.min(speed * 0.32, 13), this.duel?.sniper ? 23 : 5, dt);
     if (Math.abs(this.camera.fov - fov) > 0.02) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
@@ -1376,6 +1382,7 @@ export class Game {
   }
   look(dx, dy, sensitivity = 0.0026) {
     if (this.car !== null) return;
+    if (this.scoped) sensitivity *= 0.21;
     this.camYaw = (this.camYaw + dx * sensitivity) % (Math.PI * 2);
     this.pitch = clamp(this.pitch - dy * sensitivity, -1.45, 1.45);
   }
@@ -1737,7 +1744,13 @@ export class Game {
     return keys.some((k) => this.keys.has(k));
   }
   action(code) {
-    if (this.mission?.flying || this.duel?.heist?.towing || this.duel?.heist?.finished) return;
+    if (this.mission?.flying || this.duel?.dead || this.duel?.heist?.towing || this.duel?.heist?.finished) return;
+    if (this.duel?.heist && ['KeyQ', 'Digit1', 'Digit2', 'Digit3'].includes(code)) {
+      this.firing = this.shotRequested = this.hookHeld = this.hookRequested = false;
+      if (this.duel.host) this.duel.equip(code);
+      else this.peerAction(code);
+      return;
+    }
     if (code === 'KeyF' && !this.car && !this.duel?.seated && this.skytrain.atDoor(this.footPlayer.current)) {
       if (this.duel && !this.duel.host) this.peerAction('train');
       else this.skytrain.interact(this.footPlayer, this.defenseBoundary);

@@ -252,7 +252,7 @@ export function createImpacts(scene, city, surfaces, sound) {
         const origin = new THREE.Vector3().fromArray(from);
         const travel = new THREE.Vector3().fromArray(end).sub(origin);
         const length = travel.length();
-        if (length > 0 && length <= 160) hitSurface(surfaces.shoot(origin, travel.normalize(), length + 0.35), false);
+        if (length > 0 && length <= 321) hitSurface(surfaces.shoot(origin, travel.normalize(), length + 0.35), false);
       }
     },
     snapshot() {

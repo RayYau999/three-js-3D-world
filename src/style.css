@@ -825,6 +825,37 @@ kbd {
   margin-bottom: 16px;
   font-size: 13px;
 }
+#pvp-browser { padding: 10px 0; }
+#pvp-rooms { max-height: 150px; overflow: auto; color: var(--teal); }
+#pvp-rooms button { padding: 6px 14px; background: var(--teal); color: #102329; border-radius: 3px; }
+#loadout, #respawn {
+  position: absolute; left: 50%; transform: translateX(-50%); padding: 7px 12px;
+  background: #101a22dd; color: #fff1d6; border-radius: 4px; text-align: center;
+  font: 700 15px 'Barlow Condensed', sans-serif; text-transform: uppercase;
+}
+#loadout { top: 12%; width: max-content; max-width: 90%; }
+#hook-charge { height: 5px; margin-top: 6px; background: #ffffff38; border-radius: 3px; overflow: hidden; }
+#hook-charge i { display: block; height: 100%; transform-origin: left; background: var(--teal); }
+.class-panel { max-width: 570px; }
+.class-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 12px; }
+.class-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  text-align: left; background: #101b22; border: 1px solid #ffffff33; border-radius: 5px;
+  padding: 18px; font-size: 14px; color: #d2dcd9;
+}
+.class-card:hover, .class-card:focus-visible { background: #203a3c; border-color: var(--teal); }
+.class-card strong { font: 700 28px var(--cond); color: #fff1d6; }
+.class-card b { color: var(--teal); margin-bottom: 8px; }
+.class-card small { margin-top: auto; text-transform: uppercase; color: var(--amber); font-weight: 700; }
+#respawn { top: 44%; font-size: 28px; box-shadow: 0 0 0 150vmax #10162188; }
+#scope {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 88vmin; height: 88vmin; border: 5px solid #111; border-radius: 50%;
+  box-shadow: 0 0 0 150vmax #070b11ed, inset 0 0 6vmin #0009;
+  background: radial-gradient(circle, #ff5537 0 2px, transparent 3px),
+    linear-gradient(#101515,#101515) center / 100% 1px no-repeat,
+    linear-gradient(#101515,#101515) center / 1px 100% no-repeat;
+}
 .pvp-lobby p {
   color: var(--teal);
   min-height: 2em;
@@ -1143,6 +1174,7 @@ kbd {
   box-shadow: 0 0 2px #172328;
   border-radius: 50%;
 }
+#aim-reticle.hip-fire { border-style: dashed; border-color: #fff9e18c; box-shadow: none; }
 #condition {
   margin-left: auto;
   font: 600 10px var(--cond);

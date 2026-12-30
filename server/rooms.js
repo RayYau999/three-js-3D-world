@@ -50,6 +50,17 @@ export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = tru
 
   function enter(socket, packet) {
     const fail = (message) => socket.close(4000, message);
+    if (packet?.type === 'list') {
+      const available = [];
+      for (const room of rooms.values()) {
+        if (!room.listed || room.mode !== packet.mode || room.players.size >= MATCH_SIZE) continue;
+        const blue = [...room.players.keys()].filter((id) => teamForSlot(id) === 'Blue').length;
+        available.push({ id: room.id, count: room.players.size, blue, debug: room.debug });
+      }
+      send(socket, { type: 'rooms', available });
+      socket.close();
+      return;
+    }
     if ((packet?.type !== 'create' && packet?.type !== 'join') || !['Blue', 'Red', 'Any'].includes(packet.team)) {
       return fail('Pick Blue, Red, or either team.');
     }
@@ -61,7 +72,7 @@ export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = tru
     if (hosting) {
       if (rooms.size >= MAX_ROOMS) return fail('The room server is full. Try again later.');
       slot = mode === 'pvp' && packet.team === 'Red' ? 1 : 0;
-      room = { id: makeRoomId(), host: slot, mode, players: new Map() };
+      room = { id: makeRoomId(), host: slot, mode, players: new Map(), listed: packet.listed === true, debug: packet.debug === true };
       rooms.set(room.id, room);
     } else {
       const id = typeof packet.room === 'string' ? packet.room.trim().toUpperCase() : '';
@@ -90,6 +101,10 @@ export function attachRoomServer(server, { allowedOrigins = [], sameOrigin = tru
   function relay(member, packet) {
     const { room, slot } = member;
     const hosting = slot === room.host;
+    if (hosting && packet?.type === 'finished') {
+      room.listed = false;
+      return;
+    }
     if (hosting && packet?.type === 'remove' && packet.to !== slot) {
       const guest = room.players.get(packet.to);
       if (guest) {

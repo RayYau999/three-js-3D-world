@@ -24,6 +24,42 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
   const input = element('input');
   const teamSelect = element('team');
   const rulesSelect = element('rules');
+  const visibility = element('visibility');
+  const browser = element('browser');
+  const list = element('rooms');
+  let listing = null;
+  function browse() {
+    listing?.close();
+    listing = null;
+    if (socket || !root.isConnected) return;
+    const mode = getMode();
+    list.textContent = 'Finding rooms…';
+    try { listing = new WebSocket(getRoomEndpoint()); }
+    catch (error) { list.textContent = error.message; return; }
+    const query = listing;
+    query.onopen = () => { if (listing === query) query.send(JSON.stringify({ type: 'list', mode })); };
+    query.onclose = () => { if (listing === query) list.textContent = 'Room list unavailable. Try Refresh.'; };
+    query.onmessage = ({ data }) => {
+      if (listing !== query || mode !== getMode()) return;
+      const { available } = JSON.parse(data);
+      if (!Array.isArray(available)) return;
+      listing = null;
+      query.close();
+      list.textContent = available.length ? '' : 'No open rooms. Create one or refresh.';
+      for (const { id, count, blue, debug } of available) {
+        const row = document.createElement('div');
+        row.className = 'play-mode-row';
+        const details = mode === 'pvp' ? `Blue ${blue}/2 · Red ${count - blue}/2` : debug ? 'Debug' : 'Last Light';
+        row.textContent = `${id} · ${count}/${MATCH_SIZE} · ${details}`;
+        const join = document.createElement('button');
+        join.textContent = 'Join';
+        join.onclick = () => { input.value = id; enter('join'); };
+        row.append(join);
+        list.append(row);
+      }
+    };
+  }
+  element('refresh').onclick = browse;
   const status = element('status');
   const peers = new Map();
   let socket = null;
@@ -34,6 +70,7 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
   function show(message) {
     hostButton.disabled = joinButton.disabled = teamSelect.disabled = Boolean(socket);
     rulesSelect.disabled = Boolean(socket);
+    visibility.disabled = browser.hidden = Boolean(socket);
     input.readOnly = Boolean(socket);
     leaveButton.disabled = !socket;
     copyButton.disabled = !room;
@@ -64,6 +101,8 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
   }
 
   function close(message = 'No room joined.') {
+    listing?.close();
+    listing = null;
     const wasReady = ready;
     const previous = socket;
     socket = room = null;
@@ -73,6 +112,7 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
     previous?.close();
     show(message);
     if (wasReady) onClose();
+    else if (previous) browse();
   }
 
   function isHost() {
@@ -223,7 +263,8 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
     }
     socket = connection;
     const mode = getMode();
-    const request = { type, room: id, mode, team: mode === 'pvp' ? teamSelect.value : 'Any' };
+    const request = { type, room: id, mode, team: mode === 'pvp' ? teamSelect.value : 'Any',
+      listed: visibility.value === 'public', debug: rulesSelect.value === 'outbreak-debug' };
     show('Contacting the room server…');
     let opened = false;
     connection.addEventListener('open', () => {
@@ -258,7 +299,8 @@ export function createPeerLobby(root, { getMode, onReady, onPeerJoin, onPeerLeav
   show('No room joined.');
 
   return {
-    close,
+    close, browse,
+    finish() { if (isHost()) signal({ type: 'finished' }); },
     send(packet) {
       const text = JSON.stringify(packet);
       for (const { channel } of peers.values()) {

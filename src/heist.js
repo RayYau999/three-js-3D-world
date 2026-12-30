@@ -10,6 +10,9 @@ import { EDGE, STEP as BLOCK } from './city.js';
 export const HEIST_COOLDOWN = 20;
 const MAX_GRENADES = MATCH_SIZE * 2;
 const DEPOSIT_TIME = 8;
+const UNLOCK_TIME = 8;
+const SUPPLIES = [[-72, -72], [72, -72], [-72, 72], [72, 72], [0, -144], [0, 144]];
+const ROCKET_SPEED = 66;
 const WIN_SCORE = 3;
 const INTERACT_RANGE = 2.4;
 const BEAM_HEIGHT = 120;
@@ -19,9 +22,9 @@ const FIXED = RAPIER.QueryFilterFlags.ONLY_FIXED;
 const DOWN = new THREE.Vector3(0, -1, 0);
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 };
 const COURSES = [
-  { name: 'Old Quarter', boxes: [[-22, -21], [22, -21], [22, 21]], atm: [0, 18], routes: 'Marlow Avenue / station rooftops' },
-  { name: 'Civic Center', boxes: [[22, -122], [54, -164], [94, -123]], station: 0, routes: 'Belford Street / Civic Center bridge' },
-  { name: 'Ironworks', boxes: [[-51, 121], [-22, 165], [-94, 120]], atm: [-72, 136], stationCrate: 3,
+  { name: 'Old Quarter', boxes: [[-96, -52], [96, -52], [22, 96]], atm: [0, 18], routes: 'Marlow Avenue / station rooftops' },
+  { name: 'Civic Center', boxes: [[-94, -165], [22, -52], [166, -165]], station: 0, routes: 'Belford Street / Civic Center bridge' },
+  { name: 'Ironworks', boxes: [[-165, 95], [96, 122]], atm: [-72, 136], stationCrate: 3,
     routes: 'Foundry Street / Ironworks train' },
 ];
 const isVector = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -37,6 +40,8 @@ export function validHeistState(state) {
     (state.notice === null || Number.isInteger(state.notice) && state.notice >= 0 && state.notice < MATCH_SIZE * 2) &&
     (state.cash === null || isVector(state.cash)) && isVector(state.atm) &&
     Number.isFinite(state.deposit) && state.deposit >= 0 && state.deposit <= DEPOSIT_TIME &&
+    Number.isInteger(state.supplies) && state.supplies >= 0 && state.supplies < 2 ** SUPPLIES.length &&
+    Array.isArray(state.rockets) && state.rockets.length <= SUPPLIES.length && state.rockets.every(isVector) &&
     Array.isArray(state.grenades) && state.grenades.length <= MAX_GRENADES && state.grenades.every(isVector);
 }
 
@@ -92,6 +97,21 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   const bank = createAtm({ host, scene, world, skytrain, players, slot, shotObjects });
   const atm = bank.mesh;
   const grenadeViews = Array.from({ length: MAX_GRENADES }, () => new THREE.Mesh(grenadeGeometry, grenadeMaterial));
+  const supplyMaterial = material(0x155e71, 0x083642), stripeMaterial = material(0xffca55, 0xc68200);
+  const supplyGeometry = new THREE.BoxGeometry(1.1, 0.78, 0.9), stripeGeometry = new THREE.BoxGeometry(0.22, 0.8, 0.92);
+  const supplies = SUPPLIES.map(([x, z]) => {
+    const mesh = new THREE.Mesh(supplyGeometry, supplyMaterial);
+    mesh.add(new THREE.Mesh(stripeGeometry, stripeMaterial));
+    mesh.position.set(x + 3, ground + 0.4, z + 3);
+    mesh.visible = false;
+    return mesh;
+  });
+  const rocketGeometry = new THREE.SphereGeometry(0.18, 8, 6);
+  const rocketViews = supplies.map(() => new THREE.Mesh(rocketGeometry, stripeMaterial));
+  const rockets = [];
+  let elapsed = 0, supplyMask = 0, deployed = false;
+  scene.add(...supplies, ...rocketViews);
+  for (const mesh of rocketViews) mesh.visible = false;
   scene.add(...crates, ...crateBeams, cash, cashBeam, ...grenadeViews);
   for (const prop of [...crates, cash]) shotObjects.add(prop);
   const capsule = new RAPIER.Capsule(0.6, 0.43);
@@ -151,6 +171,7 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   }
 
   function resetRound() {
+    for (const player of players) if (player) player.unlock = 0;
     opened = 0;
     loadedCrate = Math.floor(Math.random() * crates.length);
     carrier = null;
@@ -170,21 +191,34 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   }
 
   function context(player) {
-    if (!player || winner !== null || bank.operator === player.id) return '';
+    if (!player?.health || winner !== null || bank.operator === player.id) return '';
     const position = player.motion.current;
     if (carrier === player.id && near(position, atm.position)) return 'deposit';
     if (carrier === null && cash.visible && near(position, cash.position)) return 'pickup';
     if (opened !== 7 && crates.some((mesh, index) => !(opened & (1 << index)) && near(position, mesh.position))) return 'crate';
+    if (supplies.some((mesh) => mesh.visible && near(position, mesh.position))) return 'supply';
     return '';
   }
 
   function interact(player) {
     const action = context(player);
-    if (action === 'pickup') {
+    if (action !== 'crate' || !player.input.interact) player.unlock = 0;
+    if (action === 'supply' && player.interactTap) {
+      const index = supplies.findIndex((mesh) => mesh.visible && near(player.motion.current, mesh.position));
+      const armor = player.health <= 100 && (player.rockets > 0 || Math.random() < 0.5);
+      if (armor) player.health += 100;
+      else player.rockets++;
+      setSupplies(supplyMask & ~(1 << index));
+    } else if (action === 'pickup' && player.interactTap) {
       clearLooseCash();
       carrier = player.id;
-    } else if (action === 'crate') {
+    } else if (action === 'crate' && player.input.interact) {
       const index = crates.findIndex((mesh, index) => !(opened & (1 << index)) && near(player.motion.current, mesh.position));
+      if (player.unlockIndex !== index) player.unlock = 0;
+      player.unlockIndex = index;
+      player.unlock += STEP;
+      if (player.unlock < UNLOCK_TIME - 1e-8) return;
+      for (const other of players) if (other && (index === loadedCrate || other.unlockIndex === index)) other.unlock = 0;
       if (index === loadedCrate) {
         opened = 7;
         carrier = player.id;
@@ -196,6 +230,7 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   }
 
   function dropCash(player) {
+    player.unlock = 0;
     bank.release(player.id);
     if (carrier !== player.id) return;
     carrier = null;
@@ -236,21 +271,22 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
     grenades.push({ body: launchGrenade(world, player.motion, aim, player.eye), owner: player.id, fuse: GRENADE_FUSE });
   }
 
-  function blast(position, owner) {
+  function blast(position, owner, rocket = false) {
     function push(point, strength, apply) {
       const force = grenadeForce(world, position, point, delta);
-      if (force > 0) apply(delta.multiplyScalar(force * strength));
+      if (force > 0) apply(delta.multiplyScalar(force * strength * (rocket ? 1.65 : 1)));
       return force;
     }
     for (const player of players) {
-      if (!player) continue;
+      if (!player?.health) continue;
       const force = push(player.motion.current, 17, (vector) => player.motion.push(vector));
       if (force > 0 && player.protection <= 0 && (owner % 2 !== player.id % 2 || owner === player.id)) {
-        onDamage(player, Math.ceil(48 * force));
+        onDamage(player, Math.ceil((rocket ? 125 : 48) * force));
       }
     }
     if (atm.visible) push(atm.position, 48, bank.push);
     if (cashBody) push(cashBody.translation(), 9, (vector) => cashBody.applyImpulse(vector, true));
+    if (rocket) for (const { body } of grenades) push(body.translation(), 3, (v) => body.applyImpulse(v, true));
     onBlast(position);
   }
 
@@ -262,12 +298,44 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
     blasts.push({ mesh, age: 0 });
   }
 
-  function step() {
+  function setSupplies(mask) {
+    if (mask && !deployed) {
+      deployed = true;
+      onNotice('Street supplies', 'Gold + markers · E for armor or rockets');
+    }
+    supplyMask = mask;
+    supplies.forEach((mesh, i) => { mesh.visible = Boolean(mask & (1 << i)); });
+  }
+
+  function updateRockets() {
+    for (let i = rockets.length - 1; i >= 0; i--) {
+      const { position, direction, shooter } = rockets[i];
+      const travel = ROCKET_SPEED * STEP;
+      const hit = world.castRay(new RAPIER.Ray(position, direction), travel, true, undefined, undefined,
+        undefined, undefined, (c) => players[shooter.id] !== shooter || !shooter.motion.ownsCollider(c));
+      position.addScaledVector(direction, hit ? Math.max(0, hit.timeOfImpact - 0.04) : travel);
+      if (!hit && (rockets[i].life -= STEP) > 0) continue;
+      rockets.splice(i, 1);
+      if (winner === null) blast(position, shooter.id, true);
+    }
+    rocketViews.forEach((mesh, i) => {
+      mesh.visible = Boolean(rockets[i]);
+      if (mesh.visible) mesh.position.copy(rockets[i].position);
+    });
+  }
+
+  function step(started = true) {
+    if (started && !deployed && winner === null) {
+      elapsed += STEP;
+      if (elapsed >= 60 - 1e-8) setSupplies(2 ** supplies.length - 1);
+    }
+    updateRockets();
     bank.update();
     for (const player of players) {
-      if (!player) continue;
+      if (!player?.health) continue;
       player.grenadeCooldown = Math.max(0, player.grenadeCooldown - STEP);
-      if (winner === null && !player.towPress && player.interactTap) interact(player);
+      if (winner === null && !player.towPress) interact(player);
+      else player.unlock = 0;
       if (winner === null && !player.towPress && player.grenadeTap) throwGrenade(player, player.input.view);
       player.interactTap = player.grenadeTap = false;
     }
@@ -315,6 +383,11 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
   grenadeViews.forEach((mesh) => { mesh.visible = false; });
   return {
     context, step, dropCash, respawnNear, shootAtm: bank.shoot, showBlast,
+    launch(shooter, direction) {
+      const position = shooter.motion.current.clone();
+      position.y += shooter.eye;
+      rockets.push({ position, direction: direction.clone(), shooter, life: 3 });
+    },
     tryTow(player) { return winner === null && bank.tryTow(player); },
     prepare() { if (winner === null) bank.beforeStep(); },
     get towing() { return bank.operator === slot; },
@@ -334,11 +407,12 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
       if (atm.visible) positions.push({ position: atm.position, label: 'A', color: '#8dedff' });
       const tracked = cashLocation();
       if (tracked) positions.push({ position: tracked, label: '$', color: CASH_COLOR });
+      for (const mesh of supplies) if (mesh.visible) positions.push({ position: mesh.position, label: '+', color: '#ffca55' });
       return positions;
     },
     get instruction() {
       if (winner !== null) return `${teamForSlot(winner)} Team wins · first to 3 deposits`;
-      if (opened !== 7) return 'Search three marked crates · E to open';
+      if (opened !== 7) return 'Search the green beams · hold E for 8s';
       if (carrier === slot) return bank.trainId !== null ? 'Bank on the SkyTrain roof · hold E for 8s' : 'Take the cash to the ATM · hold E for 8 seconds';
       if (carrier === null) return 'Cash dropped · press E to pick it up';
       return carrier % 2 === slot % 2 ? 'Escort your cash carrier to the ATM' : 'Stop the opposing cash carrier';
@@ -348,13 +422,15 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
       const player = players[slot];
       const action = context(player);
       if (action === 'deposit') return `Hold E to deposit · ${deposit.toFixed(1)} / ${DEPOSIT_TIME}s`;
-      if (action === 'crate') return 'E · Open crate';
+      if (action === 'crate') return `Hold E to unlock · ${player.unlock.toFixed(1)} / ${UNLOCK_TIME}s`;
+      if (action === 'supply') return 'E · Collect armor or rocket';
       if (action === 'pickup') return 'E · Pick up cash';
-      if (player?.input?.view && bank.operator === null && bank.inSight(player, player.input.view)) return 'Hold RMB · Tow ATM';
+      if (player?.input?.view && bank.operator === null && bank.inSight(player, player.input.view)) return player.weapon === 2 ? 'Hold RMB · Tow ATM' : '2 · Equip grapple to tow';
       return '';
     },
     snapshot() {
-      return { round, opened, carrier, deposit, winner, notice, atm: atm.position.toArray(), operator: bank.operator, trainId: bank.trainId,
+      return { round, opened, carrier, deposit, winner, notice, supplies: supplyMask, rockets: rockets.map((r) => r.position.toArray()),
+        atm: atm.position.toArray(), operator: bank.operator, trainId: bank.trainId,
         cash: cashBody ? cash.position.toArray() : null, grenades: grenades.map(({ body }) => new THREE.Vector3().copy(body.translation()).toArray()) };
     },
     receive(state) {
@@ -365,6 +441,11 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
       }
       ({ opened, carrier, deposit, winner, notice } = state);
       bank.receive(state);
+      if (supplyMask !== state.supplies) setSupplies(state.supplies);
+      rocketViews.forEach((mesh, i) => {
+        mesh.visible = Boolean(state.rockets[i]);
+        if (mesh.visible) mesh.position.fromArray(state.rockets[i]);
+      });
       cash.visible = state.cash !== null;
       if (cash.visible) cash.position.fromArray(state.cash);
       grenadeViews.forEach((mesh, index) => {
@@ -401,6 +482,8 @@ export function createHeist({ host, scene, world, city, spawn, players, slot, sk
     dispose() {
       clearLooseCash();
       bank.dispose();
+      scene.remove(...supplies, ...rocketViews);
+      for (const resource of [supplyMaterial, stripeMaterial, supplyGeometry, stripeGeometry, rocketGeometry]) resource.dispose();
       for (const { body } of grenades) world.removeRigidBody(body);
       for (const { mesh } of blasts) {
         mesh.removeFromParent();

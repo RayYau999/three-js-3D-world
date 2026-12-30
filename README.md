@@ -71,21 +71,31 @@ After securing an area, press **F** beside a car and drive to the next marker. S
 
 ## PvP · Cash Heist
 
-Open **Esc → Settings → Play mode → PvP · Cash Heist**. Choose **Blue**, **Red**, or **Either team**. The host chooses **Create room**, shares the six-character **Room ID**, then chooses **Enter match**. Guests enter that ID and choose **Join room**. Both teams have two slots.
+Open **Esc → Settings → Play mode → PvP · Cash Heist**. Choose **Blue**, **Red**, or **Either team**. Click **Join** beside an open room, or **Create room** to host. Both teams have two slots. Public rooms appear in the list; use **Refresh rooms** to check for new ones. Private rooms require a six-character **Room ID**.
+
+After connecting, select **Rifleman** or **Sniper** to deploy. The class panel returns during each 20-second respawn countdown. Your choice takes effect on respawn; if you skip it, you keep your previous class. The bar under the weapon name tracks the next grapple charge even when another weapon is equipped.
+
+Press **Q** to cycle available weapons, or select directly:
+
+- **1 — Primary**: Rifleman has a 50-round automatic rifle. Sniper has a five-round rifle dealing 75 HP per hit. Hip-fired sniper shots scatter 1–5° off center within the dashed ring. Hold right mouse to zoom and fire accurately. Left mouse fires; **R** reloads.
+- **2 — Grapple**: Hold right mouse to grapple or tow the ATM. Each successful launch uses one charge. Recover one charge every eight seconds, up to two for Rifleman or one for Sniper.
+- **3 — Rocket launcher**: Available with rocket ammunition. Left mouse fires an explosive projectile that damages nearby enemies and can push players, the ATM, grenades and loose cash. Keep your distance to avoid self-damage.
+
+One minute after the host enters the match, six street boxes appear once, marked **+** in gold. Press **E** nearby for +100 HP (up to 200) or a rocket. Used boxes stay gone across deposits.
 
 All players must connect to the **same running room server**. On a LAN, run `npm run dev` and share the **Network** URL Vite prints along with the room ID. `npm run preview` also runs the room endpoint. The server handles room IDs and connection setup; gameplay still uses direct WebRTC connections, which can fail on networks that block them.
 
-Three green beams mark the unopened crates without revealing which one holds the cash. Check rooftops and the Old Quarter station platforms. Stand near a crate and press **E** to open it. When the cash is found, the crates and green beams disappear. A red beam and a red **$** on the map track the cash in real time for both teams, even when it is dropped. The ATM appears on the map as **A**. Only deposits score points.
+Three green beams mark the unopened crates without revealing which one holds the cash. Check rooftops and the Ironworks station platform. Stay near a crate and hold **E** continuously for **eight seconds** to unlock it. When the cash is found, the crates and green beams disappear. A red beam and a red **$** on the map track the cash in real time for both teams, even when it is dropped. The ATM appears on the map as **A**. Only deposits score points.
 
 The three courses rotate through **Old Quarter**, **Civic Center** and **Ironworks**. Try Marlow Avenue or the station rooftops, Belford Street or the elevated station approach, and Foundry Street or the train. Each round the host rolls a **25% chance** to put the ATM on a moving train roof instead. The ATM is revealed only when the cash is found.
 
-Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Everyone sees the countdown. Releasing **E** or moving out of range resets it. The first team to bank **three deposits** wins. Aim at the ATM and **hold right mouse** to tow it, including off a train. Only one player can tow at a time. Walk, sprint or look around while towing; release to use other actions. Left mouse still shoots. Shots and grenades can knock the ATM loose, but cannot destroy it.
+Stand beside the ATM with the cash and hold **E** continuously for **eight seconds** to bank it. Everyone sees the countdown. Releasing **E** or moving out of range resets it. The first team to bank **three deposits** wins. Equip the grapple, aim at the ATM and **hold right mouse** to tow it, including off a train. Only one player can tow at a time. Walk, sprint or look around while towing; release to use other actions. Shots and explosions can knock the ATM loose, but cannot destroy it.
 
-Press **G** to throw your grenade. Cash Heist replenishes it after **20 seconds** or immediately on respawn. A defeated player drops the cash and respawns on a clear street within **200 metres** of the death location. Anyone can pick up dropped cash with **E**.
+Press **G** to throw your grenade. Cash Heist replenishes it after **20 seconds** or immediately on respawn. A defeated player drops the cash and respawns **20 seconds later** on a clear street within **200 metres** of the death location. Anyone can pick up dropped cash with **E**.
 
 ## Zombie Multiplayer
 
-Open **Esc → Settings → Play mode → Zombie Multiplayer**. The host picks **Last Light** or **Debug (5s)**, clicks **Create room**, shares the six-character **Room ID**, then clicks **Enter match**. Up to three guests select the same play mode, enter the ID and click **Join room**. Everyone is on the same team. Downed teammates respawn near the current checkpoint.
+Open **Esc → Settings → Play mode → Zombie Multiplayer**. The host picks **Last Light** or **Debug (5s)**, clicks **Create room**, then **Enter match**. Up to three guests click **Join** beside a public room or enter the ID for a private one. Everyone is on the same team. Downed teammates respawn near the current checkpoint.
 
 The squad starts on foot. Each time a defense is cleared, the convoy unlocks for the trip to the next district or the extraction point. The host presses **F** near the convoy to board together and presses **F** at the destination to get everyone out. You cannot reboard during the next defense. After clearing all five districts, the host boards the helicopter to extract the squad.
 

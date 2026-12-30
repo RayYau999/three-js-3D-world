@@ -357,6 +357,18 @@ export class HUD {
       const el = e.target.closest('[data-action]');
       if (el) this.click(el.dataset.action);
     });
+    this.root.insertAdjacentHTML('beforeend', `<div id="scope" hidden></div><div id="respawn" hidden></div>
+      <div id="loadout" hidden><span id="weapon-label"></span>
+        <div id="hook-charge" role="progressbar" aria-label="Next grapple charge" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+      </div>`);
+    const touchActions = this.root.querySelector('.touch-actions');
+    touchActions.insertAdjacentHTML('beforeend', '<button id="touch-switch" data-action="equip" hidden>Swap</button><button id="touch-aim" hidden>Aim</button>');
+    const aim = get('touch-aim');
+    aim.onpointerdown = (event) => {
+      aim.setPointerCapture(event.pointerId);
+      game.hookHeld = game.hookRequested = true;
+    };
+    aim.onlostpointercapture = () => { game.hookHeld = game.hookRequested = false; };
     this.lobbyPanel = document.createElement('div');
     this.lobbyPanel.className = 'pvp-lobby';
     this.lobbyPanel.innerHTML = `
@@ -365,6 +377,9 @@ export class HUD {
       <label class="play-mode-row" for="pvp-team">Team <select id="pvp-team">
         <option value="Any">Either team</option><option value="Blue">Blue · Civic Center</option>
         <option value="Red">Red · Ironworks</option></select></label>
+      <div id="pvp-browser"><div class="pvp-actions"><button id="pvp-refresh">Refresh rooms</button></div>
+        <div id="pvp-rooms" aria-live="polite"></div></div>
+      <label class="play-mode-row" for="pvp-visibility">Host visibility <select id="pvp-visibility"><option value="public">Public</option><option value="private">Private · ID only</option></select></label>
       <label class="play-mode-row" for="pvp-input">Room ID <input id="pvp-input" type="text" placeholder="${ROOM_ID_LENGTH}-character ID"
         maxlength="${ROOM_ID_LENGTH}" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
       <div class="pvp-actions"><button id="pvp-host">Create room</button><button id="pvp-join">Join room</button>
@@ -375,7 +390,8 @@ export class HUD {
       onReady: (role, slot) => {
         const rules = game.playMode === 'pvp' ? 'heist' : this.lobbyPanel.querySelector('#pvp-rules').value;
         game.startDuel(role, slot, this.lobby.send, rules);
-        if (role === 'host') this.open('settings');
+        if (rules === 'heist') this.open('class');
+        else if (role === 'host') this.open('settings');
         else this.close({ capturePointer: false });
       },
       onPeerJoin: (slot) => game.duel?.addPlayer(slot),
@@ -400,7 +416,7 @@ export class HUD {
       if (game.playMode === 'zombie' || game.playMode === 'zombie-debug') game.startOutbreak();
       this.renderMenu();
     });
-    game.onEvacuated = () => this.open('evacuated');
+    game.onEvacuated = () => { this.lobby.finish(); this.open('evacuated'); };
     game.onPracticeComplete = () => this.open('practice-complete');
     this.root.querySelectorAll('[data-hold]').forEach((el) => {
       let heldKey;
@@ -450,6 +466,11 @@ export class HUD {
   click(action) {
     const g = this.game;
     g.sound.unlock();
+    if (action === 'rifleman' || action === 'sniper') {
+      g.duel.chooseClass(action === 'sniper');
+      this.close();
+      return;
+    }
     if (action === 'retry-practice') {
       g.practice.restart();
       this.close();
@@ -538,6 +559,7 @@ export class HUD {
   }
   close({ capturePointer = true } = {}) {
     const g = this.game;
+    if (g.duel?.needsClass) return this.open('class');
     g.menu = '';
     g.paused = false;
     g.keys.clear();
@@ -559,6 +581,7 @@ export class HUD {
     }
   }
   escape() {
+    if (this.game.menu === 'class') return this.open('settings');
     if (['evacuated', 'practice-complete', 'heist-complete'].includes(this.game.menu)) return;
     if (!this.game.menu) this.open('pause');
     else if (this.menuReturn === 'pause') this.open('pause');
@@ -571,7 +594,24 @@ export class HUD {
     const closeAction = this.menuReturn ? 'back' : 'close';
     const results = (unit) => `<div class="results">${g.duel.results.map(({ id, mine, points, team }) =>
       `<div><strong>${team} ${id + 1}${mine ? ' · YOU' : ''}</strong><span>${points} ${unit}</span></div>`).join('')}</div>`;
-    if (g.menu === 'heist-complete') {
+    if (g.menu === 'class') {
+      const duel = g.duel;
+      const card = (id, name, description, hooks) => `<button class="class-card" data-action="${id}">
+        <strong>${name}</strong><span>${description}</span><b>${hooks}</b>
+        <small>${duel.dead && duel.sniper === (id === 'sniper') ? 'Current class' : 'Select →'}</small></button>`;
+      this.overlay.innerHTML = `<section class="menu-panel class-panel" role="dialog" aria-modal="true" aria-labelledby="class-title">
+        <div class="overline"><i></i> CASH HEIST · ${duel.team.toUpperCase()} TEAM · ROOM <span id="class-room"></span></div>
+        <h2 id="class-title">Choose your class<span>.</span></h2>
+        <p class="menu-caption" id="class-timer">Select a loadout to deploy.</p>
+        <div class="class-options">
+          ${card('rifleman', 'Rifleman', 'Automatic rifle · 50 rounds', '2 grapple charges')}
+          ${card('sniper', 'Sniper', 'Scoped rifle · 75 damage · 5 rounds', '1 grapple charge')}
+        </div>
+        <p class="help-note">1 · Primary &nbsp; 2 · Grapple &nbsp; 3 · Rocket &nbsp; Q · Switch<br>Hold RMB to scope or grapple. Each charge takes 8s.</p>
+        ${button('settings', 'controls', 'Room settings', 'ESC')}</section>`;
+      get('class-room').textContent = this.lobbyPanel.querySelector('#pvp-input').value;
+      if (duel.dead) get('class-timer').textContent = `Respawn in ${Math.ceil(duel.dead)}s · Keep current class if no selection`;
+    } else if (g.menu === 'heist-complete') {
       this.overlay.innerHTML = `<section class="menu-panel pause-panel" role="dialog" aria-label="Cash Heist results">
         <div class="overline"><i></i> CASH HEIST &nbsp; / &nbsp; FINAL SCORE</div>
         <h2>${g.duel.heist.result} wins<span>.</span></h2><p class="menu-caption">Blue &nbsp; ${g.duel.score} &nbsp; Red</p>
@@ -609,11 +649,12 @@ export class HUD {
         this.lobbyPanel.querySelector('label[for="pvp-rules"]').hidden = g.playMode === 'pvp';
         this.lobbyPanel.querySelector('label[for="pvp-team"]').hidden = g.playMode === 'zombie-multiplayer';
         get('lobby-slot').append(this.lobbyPanel);
+        this.lobby.browse();
       }
       if (g.playMode === 'zombie-multiplayer') get('lobby-slot').insertAdjacentHTML('afterbegin',
         '<p class="help-note">Everyone starts on foot and plays on the same team. Clear each defense to unlock the convoy, then have the host press F to board together.</p>');
       if (g.playMode === 'pvp') get('lobby-slot').insertAdjacentHTML('afterbegin',
-        '<p class="help-note">Hold RMB on the ATM to tow it. Release to fight or bank. The ATM can appear on a moving train. First team to three deposits wins.</p>');
+        '<p class="help-note">Hold E for 8s to unlock or bank. First to 3 deposits wins. Q cycles weapons: 1 gun, 2 grapple, 3 rockets. Hold RMB to scope or use the grapple, including towing. Each hook takes 8s to recharge. Street supplies drop once at 1:00.</p>');
       if (g.practice) get('lobby-slot').innerHTML = `<p class="help-note">Follow the teal rings: grapple to a fire escape, swing to Old Quarter station, ride one stop, then grapple onto the train roof. Aim for 60 seconds.</p>
         <button class="primary-row" data-action="close">${icon('play', 17)} Enter Grapple Run ${icon('arrow', 18)}</button>`;
       if (g.outbreak) get('lobby-slot').innerHTML = `<p class="help-note">${g.outbreak.debug
@@ -644,7 +685,7 @@ export class HUD {
                <div class="legend"><span><b class="amber">◆</b>Objective</span><span><b class="teal">C</b>Vehicle</span><span><b>!</b>Boss</span></div>` :
                 g.duel ? `<span class="overline amber">CASH HEIST</span><h4 id="atlas-score">${g.duel.score}</h4><p>Blue · Red</p>
                 <div class="legend"><span><b>➤</b>You</span><span><b class="team-blue">➤</b>Blue player</span><span><b class="team-red">➤</b>Red player</span></div>
-                <p>Green 1–3 — Unopened crates<br>Red $ — Live cash location<br>A — ATM</p><p>${g.duel.heist?.course.routes ?? ''}</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
+                <p>Green 1–3 — Unopened crates<br>Red $ — Live cash location<br>A — ATM<br>Gold + — Street supplies</p><p>${g.duel.heist?.course.routes ?? ''}</p>` : `<span class="overline amber">ACTIVE JOB</span><h4>${g.job.name}</h4>
                <p>${g.jobStage ? g.job.last : g.job.first}</p><small>${meters(distance(g.pos, g.objective))} &nbsp; / &nbsp; ${cash(g.job.reward)}</small><hr/>
                <div class="legend"><span><b>➤</b>You</span><span><b class="amber">◆</b>Street job</span><span><b class="teal">◆</b>Repair garage</span></div>`}
             </aside>
@@ -697,9 +738,16 @@ export class HUD {
     const g = this.game;
     this.elapsed += dt;
     if (g.duel?.heist?.finished && g.menu !== 'heist-complete') {
+      this.lobby.finish();
       this.open('heist-complete');
       return;
     }
+    if (g.menu === 'class') {
+      if (!g.duel?.needsClass) return this.close({ capturePointer: false });
+      if (g.duel.dead) get('class-timer').textContent = `Respawn in ${Math.ceil(g.duel.dead)}s · Keep current class if no selection`;
+      return;
+    }
+    if (!g.paused && g.duel?.needsClass) return this.open('class');
     if (g.paused) {
       if (g.duel && g.menu === 'map' && (force || this.elapsed >= 0.085)) {
         this.elapsed = 0;
@@ -719,6 +767,34 @@ export class HUD {
     const p = g.pos,
       dist = distance(p, g.objective);
     const heist = g.duel?.heist;
+    const dead = g.duel?.dead;
+    const grappling = heist && g.duel.weapon === 2;
+    get('scope').hidden = !g.scoped;
+    get('respawn').hidden = !dead;
+    if (dead) this.set('respawn', `Respawning in ${Math.ceil(dead)}s`);
+    get('loadout').hidden = !heist || Boolean(dead);
+    get('touch-switch').hidden = !heist;
+    get('touch-aim').hidden = !grappling && !(heist && g.duel.sniper && g.duel.weapon === 1);
+    this.set('touch-aim', grappling ? 'Hook' : 'Aim');
+    const equip = get('equip-hint');
+    const equipMode = heist ? 'heist' : 'default';
+    if (equip.dataset.mode !== equipMode) {
+      equip.dataset.mode = equipMode;
+      equip.querySelector('kbd').textContent = heist ? 'Q' : 'RMB';
+      equip.querySelector('span').textContent = heist ? 'Switch' : 'Grapple';
+    }
+    if (heist) {
+      const d = g.duel;
+      const name = d.weapon === 3 ? 'Rocket' : grappling ? 'Grapple · RMB' : d.sniper ? 'Sniper · RMB scope' : 'Rifleman';
+      const recharge = d.recharge ? ` +${Math.ceil(d.recharge)}s` : '';
+      this.set('weapon-label', `${name}  |  2 Hook ${d.charges}/${d.sniper ? 1 : 2}${recharge}${d.rockets ? `  |  3 Rocket ×${d.rockets}` : ''}`);
+      const charge = get('hook-charge');
+      charge.hidden = !d.recharge;
+      if (d.recharge) {
+        charge.setAttribute('aria-valuenow', Math.round(d.rechargeProgress * 100));
+        charge.firstElementChild.style.transform = `scaleX(${d.rechargeProgress})`;
+      }
+    }
     const atmMarker = heist?.markers.find(({ label }) => label === 'A')?.position;
     const practice = g.practice;
     const destDistance = atmMarker ? distance(p, atmMarker) : dist;
@@ -759,14 +835,16 @@ export class HUD {
         `SLAM ${warning.time.toFixed(1)}s · ${warning.danger ? 'RUN OR GRAPPLE UP' : 'OUT OF RANGE'}`) : `${banking.left.toFixed(1)}s left`);
       get('match-fill').style.width = `${100 * (warning?.progress ?? banking.progress)}%`;
     }
-    const hp = clamp(Math.ceil(g.duel?.health ?? g.health), 0, 100);
+    const hp = clamp(Math.ceil(g.duel?.health ?? g.health), 0, heist ? 200 : 100);
+    const maxHp = hp > 100 ? 200 : 100;
+    get('player-hp').setAttribute('aria-valuemax', String(maxHp));
     this.set('play-label', practice ? 'GRAPPLE RUN' : g.duel?.campaign ? `SURVIVORS ${g.duel.playerCount}/${MATCH_SIZE}` :
       g.duel ? `${g.duel.team.toUpperCase()} TEAM` : mission ? 'LAST LIGHT' : 'FREE ROAM');
     this.set('health', hp);
     this.set('hp-count', hp);
     get('player-hp').setAttribute('aria-valuenow', String(hp));
-    get('player-hp').style.setProperty('--hp-color', `hsl(${hp * 1.34} 76% 59%)`);
-    get('hp-fill').style.width = `${hp}%`;
+    get('player-hp').style.setProperty('--hp-color', hp > 100 ? '#6edaff' : `hsl(${hp * 1.34} 76% 59%)`);
+    get('hp-fill').style.width = `${hp * 100 / maxHp}%`;
     get('dispatch').hidden = !mission || mission.radioTime <= 0;
     if (mission) this.set('dispatch-text', mission.radio);
     this.root.classList.toggle('evacuating', Boolean(mission?.flying));
@@ -793,6 +871,7 @@ export class HUD {
     this.set('move-label', car ? 'Drive' : 'Move');
     this.set('interact-label', mission?.canBoard ? 'Board' : supply ? 'Open crate' : car ? 'Exit car' : 'Enter car');
     this.set('touch-attack', car ? 'Horn' : 'Fire');
+    get('touch-attack').hidden = Boolean(grappling);
     this.set('touch-mode', car ? 'View' : 'Jump');
     this.set('touch-space', car ? 'Brake' : 'Crouch');
     this.set('touch-interact', mission?.canBoard ? 'Board' : supply ? 'Open' : car ? 'Exit' : 'Enter');
@@ -858,6 +937,7 @@ export class HUD {
     }
     get('touch-interact').hidden = !canUseVehicle && !trainDoor && !supply;
     get('touch-heist').hidden = !heist;
+    get('attack-hint').hidden = Boolean(car || grappling);
     get('touch-grenade').hidden = !canThrow;
     this.root.classList.toggle('grenades', canThrow);
     get('interact-label').parentElement.hidden = !canUseVehicle && !trainDoor && !supply;
@@ -871,20 +951,24 @@ export class HUD {
     else if (nearby && g.convoyLocked) ctx.textContent = 'Convoy locked until the defense is clear';
     else if (nearby) ctx.innerHTML = `<kbd>F</kbd> Enter ${cars[nearby.type].name}`;
     const reticle = get('aim-reticle');
-    reticle.hidden = !!car || Boolean(riding);
-    const status = heist?.towing ? 'tow' : g.footPlayer.rope || g.footPlayer.hook ? 'attached' : g.movement.aimStatus;
+    reticle.hidden = !!car || Boolean(riding || dead || g.scoped);
+    const status = heist?.towing ? 'tow' : g.footPlayer.rope || g.footPlayer.hook ? 'attached' : heist && (!grappling || !g.duel.charges) ? 'none' : g.movement.aimStatus;
     const feedback = get('grapple-status');
-    feedback.hidden = reticle.hidden || !practice || status === 'none';
+    feedback.hidden = reticle.hidden || (!practice && !grappling) || status === 'none' || status === 'tow';
     this.set('grapple-status', ({ ready: 'RMB · GRAPPLE', blocked: 'BLOCKED', far: 'TOO FAR', attached: 'E · REEL IN' })[status] ?? '');
     reticle.dataset.aim = status;
     if (!reticle.hidden) {
+      const spread = g.duel?.hipSpread;
+      const diameter = spread ? `${100 * spread / Math.tan(THREE.MathUtils.degToRad(g.camera.fov / 2))}vh` : '';
+      reticle.style.width = reticle.style.height = diameter;
+      reticle.classList.toggle('hip-fire', Boolean(spread));
       reticle.style.left = '50%';
       reticle.style.top = '50%';
       reticle.classList.toggle('locked', Boolean(g.aimTarget || g.footPlayer?.rope || g.footPlayer?.hook));
       reticle.classList.toggle('hit-confirmed', g.weapon.hitFlash);
     }
     const ammoBox = get('ammo-readout');
-    ammoBox.hidden = !!car || Boolean(riding || practice);
+    ammoBox.hidden = !!car || Boolean(riding || practice || dead || g.scoped);
     if (!ammoBox.hidden) {
       const { ammo: count, magazine: mag, reloading, reloadProgress, reserve } = g.weapon;
       this.set('ammo-count', reloading ? '··' : String(count).padStart(2, '0'));
@@ -892,7 +976,7 @@ export class HUD {
       get('ammo-spare').setAttribute('aria-label', mission ? 'Reserve ammunition' : 'Magazine capacity');
       ammoBox.classList.toggle('low', !reloading && count <= 10);
       ammoBox.classList.toggle('reloading', reloading);
-      this.set('ammo-hint', reloading ? 'RELOADING' : mission && reserve === 0 ? (count ? 'NO RESERVE' : 'F · OPEN SUPPLY CRATE') :
+      this.set('ammo-hint', grappling ? (count ? 'RMB · HOOK' : 'CHARGING') : heist && g.duel.weapon === 3 ? 'LMB · ROCKET' : reloading ? 'RELOADING' : mission && reserve === 0 ? (count ? 'NO RESERVE' : 'F · OPEN SUPPLY CRATE') :
         count < mag ? 'R · RELOAD' : `${mag} ROUNDS`);
       get('ammo-bar-fill').style.width = `${reloading ? Math.round(reloadProgress * 100) : 0}%`;
     }
